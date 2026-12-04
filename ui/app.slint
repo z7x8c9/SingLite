@@ -162,16 +162,16 @@ global Tr {
     out property <string> new-profile: en ? "New profile" : "Новый профиль";
     out property <string> edit-profile: en ? "Edit profile" : "Редактировать профиль";
 
-    // InfoBadge tooltips
-    out property <string> tip-port: en ? "Local SOCKS5 + HTTP proxy port used in System Proxy mode and by local apps." : "Локальный порт SOCKS5 + HTTP прокси, используемый в режиме System Proxy и локальными приложениями.";
-    out property <string> tip-dns: en ? "Encrypted DoH DNS server used to resolve domains routed through VPN without leaks." : "Шифрованный DoH DNS-сервер для разрешения доменов внутри VPN без утечек DNS.";
-    out property <string> tip-lan: en ? "Allows phones, consoles, or other devices on your Wi-Fi / LAN to use this PC as a proxy." : "Разрешает устройствам в вашей локальной сети (телефон, консоль) подключаться к прокси этого ПК.";
-    out property <string> tip-autostart: en ? "Registers SingLite in Windows CurrentVersion\\Run so the tray daemon starts silently after login." : "Добавляет SingLite в автозагрузку Windows, чтобы фоновый демон запускался в трее при входе в систему.";
-    out property <string> tip-autoconnect: en ? "Automatically connects to the last selected server right when SingLite starts." : "Сразу подключается к последнему выбранному серверу при запуске SingLite.";
-    out property <string> tip-minimized: en ? "Launches only the lightweight tray daemon on startup without opening the GUI window." : "При запуске открывает только фоновый значок в трее без окна (экономит память на интерфейс).";
-    out property <string> tip-core: en ? "Shows installed sing-box core version, daemon/core RAM usage, and full runtime JSON preview." : "Версия ядра sing-box, текущее потребление RAM фоном/ядром и предпросмотр итоговой JSON-конфигурации.";
-    out property <string> tip-route: en ? "Smart: foreign sites via VPN (.ru and LAN stay direct). Global: all traffic via VPN (changes IP everywhere). Whitelist: only domains in Proxy rules." : "Умный: зарубежные сайты через VPN (.ru и LAN — напрямую). Весь: вообще весь трафик через VPN (меняет IP везде, даже на 2ip.ru). Список: только адреса из списка «Через VPN».";
-    out property <string> warn-whitelist-empty: en ? "Whitelist has no VPN rules — traffic will bypass VPN" : "В режиме «Список» нет правил «Через VPN» — IP не изменится";
+    // InfoBadge tooltips (written per no-ai-slop rules)
+    out property <string> tip-port: en ? "Port for the local mixed inbound (SOCKS5 and HTTP). Windows system proxy points to this port on 127.0.0.1." : "Порт локального mixed-сервера (SOCKS5 и HTTP). На него направляется системный прокси Windows (127.0.0.1).";
+    out property <string> tip-dns: en ? "DNS-over-HTTPS server routed through the proxy outbound. Direct rules use the system local resolver." : "Сервер DNS-over-HTTPS, запросы к которому идут через VPN. Домены из списка Direct резолвятся системным DNS.";
+    out property <string> tip-lan: en ? "Binds mixed-in to 0.0.0.0 instead of 127.0.0.1 so other devices on your LAN can connect through this PC." : "Открывает порт прокси на 0.0.0.0 вместо 127.0.0.1. Другие устройства в локальной сети смогут подключаться через этот ПК.";
+    out property <string> tip-autostart: en ? "Adds SingLite (--minimized) to HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run on sign-in." : "Добавляет SingLite с флагом --minimized в автозагрузку Windows (HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run).";
+    out property <string> tip-autoconnect: en ? "Connects the active profile immediately when the SingLite daemon starts." : "Подключает последний активный профиль сразу после запуска фонового процесса SingLite.";
+    out property <string> tip-minimized: en ? "Starts only the background tray process. The Slint UI process is not spawned until opened from tray." : "Запускает только фоновый процесс в трее. Окно интерфейса (--ui) не создаётся до ручного открытия.";
+    out property <string> tip-core: en ? "Displays sing-box version and process RAM. Updates core or SingLite from GitHub Releases and exports runtime_singbox.json." : "Показывает версию sing-box и память процессов. Здесь обновляются ядро, клиент и открывается итоговый runtime_singbox.json.";
+    out property <string> tip-route: en ? "Smart proxies all domains except LAN and Direct rules (.ru by default). Global proxies all traffic. Whitelist proxies only Proxy rules." : "Умный пускает через VPN все домены, кроме LAN и списка Direct (по умолчанию .ru). Весь направляет через VPN весь трафик. Список работает только для адресов из Proxy (VPN).";
+    out property <string> warn-whitelist-empty: en ? "Whitelist is active with zero Proxy rules. All traffic uses direct." : "В режиме «Список» не заданы правила «Через VPN». Трафик идёт напрямую.";
     out property <string> btn-fix-smart: en ? "Switch to Smart" : "Включить «Умный»";
 }
 

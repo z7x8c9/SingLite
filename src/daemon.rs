@@ -767,8 +767,11 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
                 Some("tun") => ProxyMode::Tun,
                 _ => ProxyMode::SystemProxy,
             };
-            let was_connected =
-                daemon.runtime.lock().unwrap().state != ConnState::Disconnected;
+            let was_connected = {
+                let mut rt = daemon.runtime.lock().unwrap();
+                rt.error = None;
+                rt.state != ConnState::Disconnected
+            };
             {
                 let mut cfg = daemon.config.lock().unwrap();
                 cfg.settings.proxy_mode = mode;
@@ -823,6 +826,9 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
                 }
                 changed
             };
+            if core_changed {
+                daemon.runtime.lock().unwrap().error = None;
+            }
             daemon.refresh_tray();
             if let Err(e) = autostart_res {
                 return (400, json!({"error": e}).to_string());

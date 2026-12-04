@@ -863,6 +863,9 @@ pub fn run_ui_window() -> Result<(), String> {
         let sh = Arc::clone(&shared);
         let weak = ui.as_weak();
         ui.on_set_proxy_mode(move |tun| {
+            if let Some(u) = weak.upgrade() {
+                u.set_error_text("".into());
+            }
             let sh2 = Arc::clone(&sh);
             let w2 = weak.clone();
             std::thread::spawn(move || {
@@ -935,6 +938,7 @@ pub fn run_ui_window() -> Result<(), String> {
         ui.on_set_routing_mode(move |m| {
             if let Some(u) = weak.upgrade() {
                 u.set_routing_mode(m);
+                u.set_error_text("".into());
                 if let Some(st) = sh.last_status.lock().unwrap().as_mut() {
                     st.config.settings.routing_mode = match m {
                         1 => RoutingMode::Global,
