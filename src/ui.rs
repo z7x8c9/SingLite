@@ -11,11 +11,15 @@ use crate::win::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
+use slint::{
+    ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode,
+    VecModel,
+};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -709,7 +713,7 @@ fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
             };
             let exp = expanded_set.contains(&p.id);
             let sel_n = st.config.selected_nodes.get(&p.id).copied();
-            let np = if exp {
+            let np = if matches!(&p.kind, ProfileKind::Group(n) if n.len() > 1) {
                 format!("{:?}", node_pings.get(&p.id))
             } else {
                 String::new()
@@ -749,7 +753,7 @@ fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
                 let is_group = matches!(&p.kind, ProfileKind::Group(n) if n.len() > 1);
                 let expanded = is_group && expanded_set.contains(&p.id);
                 let mut node_items = Vec::new();
-                if expanded && let ProfileKind::Group(nodes) = &p.kind {
+                if is_group && let ProfileKind::Group(nodes) = &p.kind {
                     let sel_idx = st.config.selected_nodes.get(&p.id).copied();
                     let live_idx = if is_active_prof && conn_code == 2 {
                         gs.active_index
@@ -814,7 +818,27 @@ fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
                 }
             })
             .collect();
-        ui.set_profiles(ModelRc::new(VecModel::from(rows)));
+        // Update rows in-place when IDs/order match so Slint keeps ProfileRow instances alive for expand animations.
+        let existing = ui.get_profiles();
+        let can_patch = existing.row_count() == rows.len()
+            && (0..rows.len()).all(|i| existing.row_data(i).is_some_and(|r| r.id == rows[i].id));
+        if can_patch
+            && let Some(vm) = existing.as_any().downcast_ref::<VecModel<ProfileItem>>()
+        {
+            for (i, mut row) in rows.into_iter().enumerate() {
+                if let Some(old) = vm.row_data(i) {
+                    if nodes_equal(&old.nodes, &row.nodes) {
+                        row.nodes = old.nodes.clone();
+                    }
+                    if profile_row_equal(&old, &row) {
+                        continue;
+                    }
+                }
+                vm.set_row_data(i, row);
+            }
+        } else {
+            ui.set_profiles(ModelRc::new(VecModel::from(rows)));
+        }
     }
 
     let sub_sig: String = st
@@ -1219,40 +1243,23 @@ pub fn run_ui_window() -> Result<(), String> {
         let f = save_settings_impl.clone();
         let weak = ui.as_weak();
         ui.on_pick_app_exe(move |target_list| {
-            let Some(path) = open_exe_file_dialog() else {
-                return;
-            };
-            let exe_name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if exe_name.is_empty() {
-                return;
-            }
-            if let Some(u) = weak.upgrade() {
-                let append_unique = |existing: slint::SharedString| -> String {
-                    let mut lines: Vec<String> = existing
-                        .lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .map(str::to_string)
-                        .collect();
-                    if !lines.iter().any(|l| l.eq_ignore_ascii_case(&exe_name)) {
-                        lines.push(exe_name.clone());
-                    }
-                    lines.join("\n")
+            let f2 = f.clone();
+            pick_file_async(open_exe_file_dialog, weak.clone(), move |u, path| {
+                let updated = if target_list == 1 {
+                    append_unique_exe(&u.get_direct_apps(), &path)
+                } else {
+                    append_unique_exe(&u.get_proxy_apps(), &path)
+                };
+                let Some(updated) = updated else {
+                    return;
                 };
                 if target_list == 1 {
-                    let updated = append_unique(u.get_direct_apps());
                     u.set_direct_apps(updated.into());
                 } else {
-                    let updated = append_unique(u.get_proxy_apps());
                     u.set_proxy_apps(updated.into());
                 }
-            }
-            f(true);
+                f2(true);
+            });
         });
     }
     {
@@ -1605,36 +1612,37 @@ pub fn run_ui_window() -> Result<(), String> {
         let sh = Arc::clone(&shared);
         let weak = ui.as_weak();
         ui.on_import_from_file(move || {
-            let Some(path) = open_config_file_dialog() else {
-                return;
-            };
-            let Ok(text) = fs::read_to_string(&path) else {
-                if let Some(u) = weak.upgrade() {
-                    show_toast(&u, "Не удалось прочитать файл");
-                }
-                return;
-            };
             let sh2 = Arc::clone(&sh);
-            let w2 = weak.clone();
-            std::thread::spawn(move || {
-                let res = sh2.api_post("/api/profiles/import", &json!({"text": text}));
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(u) = w2.upgrade() {
-                        match res {
-                            Ok(val) => {
-                                let added = val.get("added").and_then(|x| x.as_u64()).unwrap_or(0);
-                                let skip = val.get("skipped").and_then(|x| x.as_u64()).unwrap_or(0);
-                                let msg = if skip > 0 {
-                                    format!("Из файла: {added} (пропущено {skip} с xhttp)")
-                                } else {
-                                    format!("Импортировано из файла: {added}")
-                                };
-                                show_toast(&u, &msg);
-                                refresh_async(&sh2, w2, false);
+            let w_cb = weak.clone();
+            pick_file_async(open_config_file_dialog, weak.clone(), move |u, path| {
+                let Ok(text) = fs::read_to_string(&path) else {
+                    show_toast(&u, "Не удалось прочитать файл");
+                    return;
+                };
+                let sh3 = Arc::clone(&sh2);
+                let w2 = w_cb.clone();
+                std::thread::spawn(move || {
+                    let res = sh3.api_post("/api/profiles/import", &json!({"text": text}));
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(u) = w2.upgrade() {
+                            match res {
+                                Ok(val) => {
+                                    let added =
+                                        val.get("added").and_then(|x| x.as_u64()).unwrap_or(0);
+                                    let skip =
+                                        val.get("skipped").and_then(|x| x.as_u64()).unwrap_or(0);
+                                    let msg = if skip > 0 {
+                                        format!("Из файла: {added} (пропущено {skip} с xhttp)")
+                                    } else {
+                                        format!("Импортировано из файла: {added}")
+                                    };
+                                    show_toast(&u, &msg);
+                                    refresh_async(&sh3, w2, false);
+                                }
+                                Err(e) => show_toast(&u, &e),
                             }
-                            Err(e) => show_toast(&u, &e),
                         }
-                    }
+                    });
                 });
             });
         });
@@ -2181,9 +2189,98 @@ pub fn run_ui_window() -> Result<(), String> {
     Ok(())
 }
 
+fn nodes_equal(a: &ModelRc<GroupNodeItem>, b: &ModelRc<GroupNodeItem>) -> bool {
+    a.row_count() == b.row_count()
+        && (0..a.row_count()).all(|i| match (a.row_data(i), b.row_data(i)) {
+            (Some(x), Some(y)) => {
+                x.idx == y.idx
+                    && x.title == y.title
+                    && x.subtitle == y.subtitle
+                    && x.ping_text == y.ping_text
+                    && x.ping_state == y.ping_state
+                    && x.active == y.active
+            }
+            _ => false,
+        })
+}
+
+fn profile_row_equal(a: &ProfileItem, b: &ProfileItem) -> bool {
+    a.id == b.id
+        && a.title == b.title
+        && a.subtitle == b.subtitle
+        && a.country == b.country
+        && a.ping_text == b.ping_text
+        && a.ping_state == b.ping_state
+        && a.selected == b.selected
+        && a.has_flag == b.has_flag
+        && a.is_group == b.is_group
+        && a.expanded == b.expanded
+        && nodes_equal(&a.nodes, &b.nodes)
+}
+
+fn append_unique_exe(existing: &str, path: &Path) -> Option<String> {
+    let exe_name = path.file_name()?.to_str()?.trim();
+    if exe_name.is_empty() {
+        return None;
+    }
+    let mut lines: Vec<&str> = existing
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if !lines.iter().any(|l| l.eq_ignore_ascii_case(exe_name)) {
+        lines.push(exe_name);
+    }
+    Some(lines.join("\n"))
+}
+
+fn pick_file_async<F>(open_fn: fn() -> Option<PathBuf>, weak: slint::Weak<MainWindow>, on_picked: F)
+where
+    F: FnOnce(MainWindow, PathBuf) + Send + 'static,
+{
+    static FILE_DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
+    if FILE_DIALOG_OPEN
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    std::thread::spawn(move || {
+        struct DialogReset;
+        impl Drop for DialogReset {
+            fn drop(&mut self) {
+                FILE_DIALOG_OPEN.store(false, Ordering::SeqCst);
+            }
+        }
+        let _reset = DialogReset;
+        let Some(path) = open_fn() else {
+            return;
+        };
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(u) = weak.upgrade() {
+                on_picked(u, path);
+            }
+        });
+    });
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{extract_country, extract_country_lang, extract_first_emoji_hex};
+    use super::{append_unique_exe, extract_country, extract_country_lang, extract_first_emoji_hex};
+    use std::path::Path;
+
+    #[test]
+    fn appends_exe_case_insensitively_once() {
+        assert_eq!(
+            append_unique_exe("steam.exe", Path::new(r"C:\Games\Discord.exe")).as_deref(),
+            Some("steam.exe\nDiscord.exe")
+        );
+        assert_eq!(
+            append_unique_exe("steam.exe\nDiscord.exe", Path::new(r"C:\X\discord.exe")).as_deref(),
+            Some("steam.exe\nDiscord.exe")
+        );
+        assert_eq!(append_unique_exe("", Path::new("")), None);
+    }
 
     #[test]
     fn extracts_twemoji_flag_hex_and_cleans_name() {
