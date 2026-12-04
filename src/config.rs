@@ -40,12 +40,15 @@ pub struct Settings {
     pub direct_rules: Vec<String>,
     pub proxy_rules: Vec<String>,
     pub block_rules: Vec<String>,
+    pub direct_apps: Vec<String>,
+    pub proxy_apps: Vec<String>,
     pub autostart: bool,
     pub auto_connect: bool,
     pub start_minimized: bool,
     pub theme: String,
     pub sort_mode: String,
     pub lang: String,
+    pub hotkey: String,
 }
 
 impl Default for Settings {
@@ -60,12 +63,15 @@ impl Default for Settings {
             direct_rules: vec!["localhost".to_string(), "ru".to_string()],
             proxy_rules: Vec::new(),
             block_rules: Vec::new(),
+            direct_apps: Vec::new(),
+            proxy_apps: Vec::new(),
             autostart: false,
             auto_connect: false,
             start_minimized: false,
             theme: "light".to_string(),
             sort_mode: "default".to_string(),
             lang: "ru".to_string(),
+            hotkey: "Ctrl+Alt+V".to_string(),
         }
     }
 }
@@ -192,6 +198,7 @@ pub struct AppConfig {
     pub active_profile_id: Option<String>,
     pub profiles: Vec<Profile>,
     pub subscriptions: Vec<Subscription>,
+    pub selected_nodes: HashMap<String, usize>,
     pub settings: Settings,
 }
 
@@ -277,6 +284,55 @@ pub fn has_active_rules(rules: &[String]) -> bool {
     })
 }
 
+/// Splits raw process rules into `(process_name, process_path)` for sing-box route rules.
+pub fn split_app_rules(items: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut names = Vec::new();
+    let mut paths = Vec::new();
+    for raw in items {
+        let item = raw.trim().trim_matches('"');
+        if item.is_empty() || item.starts_with('#') {
+            continue;
+        }
+        if item.contains('\\') || item.contains('/') {
+            paths.push(item.to_string());
+        } else {
+            names.push(item.to_string());
+        }
+    }
+    (names, paths)
+}
+
+/// Parses a human shortcut like `"Ctrl+Alt+V"` or `"F9"` into Win32 `(modifiers, vk)`.
+pub fn parse_hotkey(spec: &str) -> Option<(u32, u32)> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut mods: u32 = 0;
+    let mut vk: Option<u32> = None;
+    for part in trimmed.split('+').map(str::trim).filter(|p| !p.is_empty()) {
+        let upper = part.to_ascii_uppercase();
+        match upper.as_str() {
+            "CTRL" | "CONTROL" => mods |= 0x0002, // MOD_CONTROL
+            "ALT" => mods |= 0x0001,              // MOD_ALT
+            "SHIFT" => mods |= 0x0004,            // MOD_SHIFT
+            "WIN" | "SUPER" => mods |= 0x0008,    // MOD_WIN
+            k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => {
+                vk = Some(k.as_bytes()[0] as u32);
+            }
+            k if k.starts_with('F') => {
+                if let Ok(n) = k[1..].parse::<u32>()
+                    && (1..=12).contains(&n)
+                {
+                    vk = Some(0x70 + (n - 1));
+                }
+            }
+            _ => return None,
+        }
+    }
+    vk.map(|v| (mods, v))
+}
+
 impl AppConfig {
     pub fn load() -> Self {
         let path = config_path();
@@ -323,12 +379,27 @@ impl AppConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::has_active_rules;
+    use super::{has_active_rules, parse_hotkey, split_app_rules};
 
     #[test]
     fn detects_active_routing_rules() {
         assert!(!has_active_rules(&[]));
         assert!(!has_active_rules(&["  ".into(), "# comment".into()]));
         assert!(has_active_rules(&["# ignore".into(), "ipify.org".into()]));
+    }
+
+    #[test]
+    fn parses_app_rules_and_hotkeys() {
+        let (names, paths) = split_app_rules(&[
+            "discord.exe".into(),
+            r"C:\Games\cs2.exe".into(),
+            "# comment".into(),
+        ]);
+        assert_eq!(names, vec!["discord.exe"]);
+        assert_eq!(paths, vec![r"C:\Games\cs2.exe"]);
+
+        assert_eq!(parse_hotkey("Ctrl+Alt+V"), Some((0x0002 | 0x0001, b'V' as u32)));
+        assert_eq!(parse_hotkey("F9"), Some((0, 0x78)));
+        assert_eq!(parse_hotkey(""), None);
     }
 }

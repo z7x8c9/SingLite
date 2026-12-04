@@ -1,11 +1,11 @@
 use crate::config::{
     AppConfig, Profile, ProxyMode, RoutingMode, Subscription, daemon_info_path, data_dir,
-    has_active_rules, new_id, now_unix, runtime_core_config_path,
+    has_active_rules, new_id, now_unix, parse_hotkey, runtime_core_config_path,
 };
 use crate::parser::{ImportOutcome, import_text};
 use crate::singbox::{
     build_runtime_config, core_version, find_core_binary, install_latest_core, pick_free_port,
-    tcp_ping,
+    tcp_ping, tcp_ping_nodes,
 };
 use crate::win::{
     TrayHandler, TrayNotifier, TrayStatus, disable_system_proxy, enable_system_proxy,
@@ -120,6 +120,17 @@ impl Daemon {
             && let Some(n) = g.as_ref()
         {
             n.refresh();
+        }
+    }
+
+    fn refresh_hotkey(&self, spec: &str) {
+        if let Ok(g) = self.tray.lock()
+            && let Some(n) = g.as_ref()
+        {
+            match parse_hotkey(spec) {
+                Some((mods, vk)) => n.set_hotkey(mods, vk),
+                None => n.set_hotkey(0, 0),
+            }
         }
     }
 
@@ -431,35 +442,31 @@ impl Daemon {
         self.refresh_tray();
     }
 
-    fn query_clash_traffic(&self) -> Value {
+    fn clash_get(&self, path: &str) -> Option<Value> {
         let (state, port, secret) = {
             let rt = self.runtime.lock().unwrap();
             (rt.state, rt.clash_port, rt.clash_secret.clone())
         };
         if state != ConnState::Connected || port == 0 {
-            return json!({
-                "up_bps": 0,
-                "down_bps": 0,
-                "up_total": 0,
-                "down_total": 0,
-                "connections": 0
-            });
+            return None;
         }
-        let url = format!("http://127.0.0.1:{port}/connections");
+        let url = format!("http://127.0.0.1:{port}{path}");
         let agent = ureq::Agent::new_with_config(
             ureq::config::Config::builder()
                 .timeout_global(Some(Duration::from_millis(600)))
                 .build(),
         );
-        let resp = agent
+        let mut r = agent
             .get(&url)
             .header("Authorization", &format!("Bearer {secret}"))
-            .call();
+            .call()
+            .ok()?;
+        let txt = r.body_mut().read_to_string().ok()?;
+        serde_json::from_str::<Value>(&txt).ok()
+    }
 
-        if let Ok(mut r) = resp
-            && let Ok(txt) = r.body_mut().read_to_string()
-            && let Ok(v) = serde_json::from_str::<Value>(&txt)
-        {
+    fn query_clash_traffic(&self) -> Value {
+        if let Some(v) = self.clash_get("/connections") {
             let up_total = v.get("uploadTotal").and_then(|x| x.as_u64()).unwrap_or(0);
             let down_total = v.get("downloadTotal").and_then(|x| x.as_u64()).unwrap_or(0);
             let conns = v
@@ -505,6 +512,74 @@ impl Daemon {
             "down_total": 0,
             "connections": 0
         })
+    }
+
+    fn query_clash_group(&self) -> Value {
+        let Some(v) = self.clash_get("/proxies") else {
+            return Value::Null;
+        };
+        let Some(proxies) = v.get("proxies").and_then(|x| x.as_object()) else {
+            return Value::Null;
+        };
+        let sel_now = proxies
+            .get("proxy")
+            .and_then(|p| p.get("now"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        let resolved_tag = if sel_now == "auto" {
+            proxies
+                .get("auto")
+                .and_then(|p| p.get("now"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("auto")
+        } else {
+            sel_now
+        };
+        let active_index = resolved_tag
+            .strip_prefix('n')
+            .and_then(|s| s.parse::<usize>().ok());
+        let mut delays = serde_json::Map::new();
+        for (tag, obj) in proxies {
+            if tag.starts_with('n')
+                && let Some(d) = obj
+                    .get("history")
+                    .and_then(|h| h.as_array())
+                    .and_then(|arr| arr.last())
+                    .and_then(|e| e.get("delay"))
+                    .and_then(|x| x.as_u64())
+                && d > 0
+            {
+                delays.insert(tag.clone(), json!(d));
+            }
+        }
+        json!({
+            "selected": sel_now,
+            "active_tag": resolved_tag,
+            "active_index": active_index,
+            "delays": delays
+        })
+    }
+
+    fn switch_clash_node(&self, target_tag: &str) -> bool {
+        let (state, port, secret) = {
+            let rt = self.runtime.lock().unwrap();
+            (rt.state, rt.clash_port, rt.clash_secret.clone())
+        };
+        if state != ConnState::Connected || port == 0 {
+            return false;
+        }
+        let url = format!("http://127.0.0.1:{port}/proxies/proxy");
+        let agent = ureq::Agent::new_with_config(
+            ureq::config::Config::builder()
+                .timeout_global(Some(Duration::from_millis(800)))
+                .build(),
+        );
+        agent
+            .put(&url)
+            .header("Authorization", &format!("Bearer {secret}"))
+            .header("Content-Type", "application/json")
+            .send(&json!({"name": target_tag}).to_string())
+            .is_ok()
     }
 
     pub fn shutdown(&self) {
@@ -725,6 +800,7 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
             };
             let core_info = daemon.core_cache.lock().unwrap().clone();
             let traffic = daemon.query_clash_traffic();
+            let group_state = daemon.query_clash_group();
             let daemon_ram_mb = process_memory_mb(std::process::id()).unwrap_or(0.0);
             let core_ram_mb = core_pid.and_then(process_memory_mb);
 
@@ -741,11 +817,16 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
                     "core_ram_mb": core_ram_mb.map(|m| (m * 10.0).round() / 10.0),
                     "connected_since": connected_since,
                     "traffic": traffic,
+                    "group_state": group_state,
                     "config": cfg
                 })
                 .to_string(),
             )
         }
+        ("GET", "/api/ip") => match query_external_ip(daemon) {
+            Ok(v) => (200, v.to_string()),
+            Err(e) => (400, json!({"error": e}).to_string()),
+        },
         ("POST", "/api/connect") => {
             let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
             let pid = v
@@ -806,6 +887,7 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
                 return (400, json!({"error": "Некорректные настройки"}).to_string());
             };
             let autostart_res = set_autostart(new_settings.autostart);
+            let new_hotkey = new_settings.hotkey.clone();
             let was_connected =
                 daemon.runtime.lock().unwrap().state != ConnState::Disconnected;
             let core_changed = {
@@ -819,7 +901,9 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
                     || old.local_dns != new_settings.local_dns
                     || old.direct_rules != new_settings.direct_rules
                     || old.proxy_rules != new_settings.proxy_rules
-                    || old.block_rules != new_settings.block_rules;
+                    || old.block_rules != new_settings.block_rules
+                    || old.direct_apps != new_settings.direct_apps
+                    || old.proxy_apps != new_settings.proxy_apps;
                 cfg.settings = new_settings;
                 if let Err(e) = cfg.save() {
                     return (500, json!({"error": e}).to_string());
@@ -829,6 +913,7 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
             if core_changed {
                 daemon.runtime.lock().unwrap().error = None;
             }
+            daemon.refresh_hotkey(&new_hotkey);
             daemon.refresh_tray();
             if let Err(e) = autostart_res {
                 return (400, json!({"error": e}).to_string());
@@ -910,6 +995,50 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
             }
             (200, r#"{"ok":true}"#.to_string())
         }
+        ("POST", "/api/profiles/select-node") => {
+            let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            let Some(pid) = v.get("profile_id").and_then(|x| x.as_str()).map(str::to_string) else {
+                return (400, json!({"error": "Missing profile_id"}).to_string());
+            };
+            let node_idx = v.get("node_index").and_then(|x| x.as_i64()).filter(|&n| n >= 0).map(|n| n as usize);
+            let (is_active, was_connected) = {
+                let mut cfg = daemon.config.lock().unwrap();
+                if let Some(idx) = node_idx {
+                    cfg.selected_nodes.insert(pid.clone(), idx);
+                } else {
+                    cfg.selected_nodes.remove(&pid);
+                }
+                let act = cfg.active_profile_id.as_deref() == Some(pid.as_str());
+                let _ = cfg.save();
+                let conn = daemon.runtime.lock().unwrap().state == ConnState::Connected;
+                (act, conn)
+            };
+            if is_active && was_connected {
+                let target_tag = node_idx.map(|i| format!("n{i}")).unwrap_or_else(|| "auto".to_string());
+                if !daemon.switch_clash_node(&target_tag) && let Err(e) = daemon.connect(Some(pid)) {
+                    return (400, json!({"error": e}).to_string());
+                }
+            }
+            (200, r#"{"ok":true}"#.to_string())
+        }
+        ("POST", "/api/profiles/ping-nodes") => {
+            let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            let Some(pid) = v.get("id").and_then(|x| x.as_str()) else {
+                return (400, json!({"error": "Missing id"}).to_string());
+            };
+            let nodes_opt = {
+                let cfg = daemon.config.lock().unwrap();
+                cfg.profiles.iter().find(|p| p.id == pid).and_then(|p| match &p.kind {
+                    crate::config::ProfileKind::Group(n) => Some(n.clone()),
+                    _ => None,
+                })
+            };
+            let Some(nodes) = nodes_opt else {
+                return (200, json!({"results": []}).to_string());
+            };
+            let results = tcp_ping_nodes(&nodes);
+            (200, json!({"results": results}).to_string())
+        }
         ("POST", "/api/profiles/delete") => {
             let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
             let Some(id) = v.get("id").and_then(|x| x.as_str()) else {
@@ -919,6 +1048,7 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
             {
                 let mut cfg = daemon.config.lock().unwrap();
                 cfg.profiles.retain(|p| p.id != id);
+                cfg.selected_nodes.remove(id);
                 if cfg.active_profile_id.as_deref() == Some(id) {
                     cfg.active_profile_id = cfg.profiles.first().map(|p| p.id.clone());
                     should_disconnect = true;
@@ -1166,6 +1296,61 @@ fn fetch_subscription_profiles(url: &str, sub_id: &str) -> Result<ImportOutcome,
         .map_err(|e| format!("Ошибка чтения подписки: {e}"))?;
 
     import_text(&body, Some(sub_id))
+}
+
+fn query_external_ip(daemon: &Arc<Daemon>) -> Result<Value, String> {
+    let (use_proxy, port) = {
+        let rt = daemon.runtime.lock().unwrap();
+        let cfg = daemon.config.lock().unwrap();
+        (
+            rt.state == ConnState::Connected && cfg.settings.proxy_mode == ProxyMode::SystemProxy,
+            cfg.settings.mixed_port,
+        )
+    };
+    let mut cfg_b = ureq::config::Config::builder().timeout_global(Some(Duration::from_secs(5)));
+    if use_proxy
+        && let Ok(proxy) = ureq::Proxy::new(&format!("http://127.0.0.1:{port}"))
+    {
+        cfg_b = cfg_b.proxy(Some(proxy));
+    }
+    let agent = ureq::Agent::new_with_config(cfg_b.build());
+    let attempts = if use_proxy { 3 } else { 1 };
+    let mut last_err = String::new();
+
+    for i in 0..attempts {
+        if i > 0 {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        if let Ok(mut resp) = agent
+            .get("https://api.country.is/")
+            .header("User-Agent", &format!("SingLite/{APP_VERSION}"))
+            .call()
+            && let Ok(txt) = resp.body_mut().read_to_string()
+            && let Ok(v) = serde_json::from_str::<Value>(&txt)
+            && let Some(ip) = v.get("ip").and_then(|x| x.as_str())
+        {
+            let country = v.get("country").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            return Ok(json!({ "ip": ip, "country": country }));
+        }
+
+        match agent
+            .get("https://api.ipify.org/")
+            .header("User-Agent", &format!("SingLite/{APP_VERSION}"))
+            .call()
+        {
+            Ok(mut resp) => {
+                if let Ok(ip_txt) = resp.body_mut().read_to_string() {
+                    return Ok(json!({ "ip": ip_txt.trim(), "country": "" }));
+                }
+            }
+            Err(e) => last_err = format!("IP lookup error: {e}"),
+        }
+    }
+    Err(if last_err.is_empty() {
+        "IP lookup failed".to_string()
+    } else {
+        last_err
+    })
 }
 
 const GITHUB_APP_REPO: &str = "z7x8c9/SingLite";

@@ -1,6 +1,15 @@
 import "./fonts/Onest.ttf";
 import "./fonts/JetBrainsMono.ttf";
 
+export struct GroupNodeItem {
+    idx: int,
+    title: string,
+    subtitle: string,
+    ping_text: string,
+    ping_state: int,
+    active: bool,
+}
+
 export struct ProfileItem {
     id: string,
     title: string,
@@ -11,6 +20,9 @@ export struct ProfileItem {
     selected: bool,
     has_flag: bool,
     flag_icon: image,
+    is_group: bool,
+    expanded: bool,
+    nodes: [GroupNodeItem],
 }
 
 export struct SubItem {
@@ -98,6 +110,8 @@ global Tr {
     out property <string> stat-up: en ? "Upload" : "Отдача";
     out property <string> stat-traffic: en ? "Traffic" : "Трафик";
     out property <string> stat-conns: en ? "Connections" : "Соединения";
+    out property <string> stat-ip: en ? "External IP" : "Внешний IP";
+    out property <string> stat-ip-check: en ? "Checking…" : "Проверка…";
 
     out property <string> servers: en ? "Servers" : "Серверы";
     out property <string> sort-default: en ? "Default" : "Обычный";
@@ -129,6 +143,13 @@ global Tr {
     out property <string> rules-direct: en ? "Direct" : "Напрямую (Direct)";
     out property <string> rules-proxy: en ? "Proxy (VPN)" : "Через VPN (Proxy)";
     out property <string> rules-block: en ? "Block" : "Блокировать (Block)";
+    out property <string> apps-direct: en ? "Apps direct (Split Tunnel)" : "Приложения напрямую";
+    out property <string> apps-proxy: en ? "Apps via VPN" : "Приложения через VPN";
+    out property <string> apps-hint: en ? "One process name (.exe) or full path per line. App rules apply to all software in TUN mode." : "По одному имени процесса (.exe) или полному пути на строку. Для всех программ нужен режим TUN.";
+    out property <string> hotkey-label: en ? "Global toggle hotkey" : "Глобальный хоткей VPN";
+    out property <string> hotkey-sub: en ? "Connect or disconnect from any app" : "Включение и отключение VPN из любого окна";
+    out property <string> hotkey-off: en ? "Off" : "Выкл";
+    out property <string> tip-hotkey: en ? "Registers a system-wide Windows hotkey via RegisterHotKey to toggle VPN." : "Регистрирует системную горячую клавишу Windows (RegisterHotKey) для переключения VPN.";
     out property <string> btn-save-apply: en ? "Save & apply" : "Сохранить и применить";
 
     out property <string> mixed-port: en ? "Mixed port" : "Mixed-порт";
@@ -830,9 +851,10 @@ component ProfileRow inherits Rectangle {
     callback ping-clicked();
     callback edit-clicked();
     callback delete-clicked();
+    callback toggle-expand-clicked();
+    callback select-node-clicked(int);
 
     // Sits inside 22px Card with 12px padding => R_inner = 22 - 12 = 10px
-    height: 60px;
     border-radius: 10px;
     background: item.selected ? Theme.accent-soft : (row-ta.has-hover ? Theme.row-hover : Theme.surface-sub);
     border-width: 1px;
@@ -841,99 +863,189 @@ component ProfileRow inherits Rectangle {
 
     animate opacity { duration: 100ms; }
 
-    row-ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.select-clicked(); }
-    }
+    VerticalLayout {
+        Rectangle {
+            height: 60px;
 
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 10px;
-        spacing: 10px;
-        alignment: space-between;
-
-        HorizontalLayout {
-            spacing: 10px;
-            horizontal-stretch: 1;
-            min-width: 0;
-
-            if item.has_flag : VerticalLayout {
-                alignment: center;
-                Image {
-                    source: item.flag_icon;
-                    width: 20px;
-                    height: 20px;
-                    image-fit: contain;
-                }
+            row-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.select-clicked(); }
             }
 
-            VerticalLayout {
-                alignment: center;
-                spacing: 3px;
-                horizontal-stretch: 1;
-                min-width: 0;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 10px;
+                spacing: 10px;
+                alignment: space-between;
 
                 HorizontalLayout {
-                    spacing: 6px;
+                    spacing: 10px;
+                    horizontal-stretch: 1;
                     min-width: 0;
-                    Text {
-                        text: item.title;
-                        font-size: 13px;
-                        font-weight: 600;
-                        color: Theme.ink;
-                        overflow: elide;
-                        min-width: 0;
-                        horizontal-stretch: 1;
-                        vertical-alignment: center;
-                    }
-                    if show-country && item.country != "" : Rectangle {
-                        height: 18px;
-                        border-radius: 9px;
-                        background: Theme.surface-solid;
-                        border-width: 1px;
-                        border-color: Theme.glass-rim;
-                        HorizontalLayout {
-                            padding-left: 7px;
-                            padding-right: 7px;
-                            Text { text: item.country; font-size: 10.5px; color: Theme.slate; vertical-alignment: center; }
+
+                    if item.has_flag : VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: item.flag_icon;
+                            width: 20px;
+                            height: 20px;
+                            image-fit: contain;
                         }
                     }
-                    if item.ping_state != 0 : Rectangle {
-                        height: 18px;
-                        border-radius: 9px;
-                        background: item.ping_state == 1 ? Theme.green-soft : Theme.red-soft;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 3px;
+                        horizontal-stretch: 1;
+                        min-width: 0;
+
                         HorizontalLayout {
-                            padding-left: 7px;
-                            padding-right: 7px;
+                            spacing: 6px;
+                            min-width: 0;
                             Text {
-                                text: item.ping_text;
-                                font-size: 11px;
-                                font-weight: 500;
-                                color: item.ping_state == 1 ? Theme.green-ink : Theme.red-ink;
+                                text: item.title;
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: Theme.ink;
+                                overflow: elide;
+                                min-width: 0;
+                                horizontal-stretch: 1;
                                 vertical-alignment: center;
                             }
+                            if show-country && item.country != "" : Rectangle {
+                                height: 18px;
+                                border-radius: 9px;
+                                background: Theme.surface-solid;
+                                border-width: 1px;
+                                border-color: Theme.glass-rim;
+                                HorizontalLayout {
+                                    padding-left: 7px;
+                                    padding-right: 7px;
+                                    Text { text: item.country; font-size: 10.5px; color: Theme.slate; vertical-alignment: center; }
+                                }
+                            }
+                            if item.ping_state != 0 : Rectangle {
+                                height: 18px;
+                                border-radius: 9px;
+                                background: item.ping_state == 1 ? Theme.green-soft : Theme.red-soft;
+                                HorizontalLayout {
+                                    padding-left: 7px;
+                                    padding-right: 7px;
+                                    Text {
+                                        text: item.ping_text;
+                                        font-size: 11px;
+                                        font-weight: 500;
+                                        color: item.ping_state == 1 ? Theme.green-ink : Theme.red-ink;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: item.subtitle;
+                            font-size: 11.5px;
+                            font-weight: 400;
+                            color: Theme.steel;
+                            overflow: elide;
+                            min-width: 0;
                         }
                     }
                 }
 
-                Text {
-                    text: item.subtitle;
-                    font-size: 11.5px;
-                    font-weight: 400;
-                    color: Theme.steel;
-                    overflow: elide;
-                    min-width: 0;
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        if item.is_group : PillButton {
+                            label: item.expanded ? "▴" : "▾";
+                            px: 9px;
+                            py: 4px;
+                            font-sz: 12px;
+                            clicked => { root.toggle-expand-clicked(); }
+                        }
+                        if show-actions : PillButton { label: Tr.btn-ping; px: 10px; py: 4px; font-sz: 11.5px; clicked => { root.ping-clicked(); } }
+                        if show-actions : PillButton { label: Tr.btn-edit; px: 10px; py: 4px; font-sz: 11.5px; clicked => { root.edit-clicked(); } }
+                        if show-actions : PillButton { label: Tr.btn-delete; kind: 2; px: 10px; py: 4px; font-sz: 11.5px; clicked => { root.delete-clicked(); } }
+                    }
                 }
             }
         }
 
-        if show-actions : VerticalLayout {
-            alignment: center;
-            HorizontalLayout {
-                spacing: 6px;
-                PillButton { label: Tr.btn-ping; px: 10px; py: 4px; font-sz: 11.5px; clicked => { root.ping-clicked(); } }
-                PillButton { label: Tr.btn-edit; px: 10px; py: 4px; font-sz: 11.5px; clicked => { root.edit-clicked(); } }
-                PillButton { label: Tr.btn-delete; kind: 2; px: 10px; py: 4px; font-sz: 11.5px; clicked => { root.delete-clicked(); } }
+        if item.is_group && item.expanded : VerticalLayout {
+            padding-left: 12px;
+            padding-right: 10px;
+            padding-bottom: 10px;
+            spacing: 5px;
+            Rectangle { height: 1px; background: Theme.border; }
+            for n in item.nodes : Rectangle {
+                height: 36px;
+                border-radius: 8px;
+                background: n.active ? Theme.accent-soft : (nta.has-hover ? Theme.row-hover : Theme.surface-solid);
+                border-width: 1px;
+                border-color: n.active ? Theme.accent-ring : Theme.border;
+                nta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.select-node-clicked(n.idx); }
+                }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 8px;
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        horizontal-stretch: 1;
+                        min-width: 0;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 7px;
+                                height: 7px;
+                                border-radius: 3.5px;
+                                background: n.active ? Theme.accent : Theme.steel;
+                            }
+                        }
+                        Text {
+                            text: n.title;
+                            font-size: 12px;
+                            font-weight: n.active ? 600 : 500;
+                            color: Theme.ink;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            min-width: 0;
+                        }
+                        Text {
+                            text: n.subtitle;
+                            font-family: Theme.mono;
+                            font-size: 11px;
+                            color: Theme.steel;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            min-width: 0;
+                        }
+                    }
+                    if n.ping_state != 0 : VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 18px;
+                            border-radius: 9px;
+                            background: n.ping_state == 1 ? Theme.green-soft : Theme.red-soft;
+                            HorizontalLayout {
+                                padding-left: 7px;
+                                padding-right: 7px;
+                                Text {
+                                    text: n.ping_text;
+                                    font-size: 10.5px;
+                                    font-weight: 500;
+                                    color: n.ping_state == 1 ? Theme.green-ink : Theme.red-ink;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1053,6 +1165,9 @@ export component MainWindow inherits Window {
     in-out property <string> stat_up: "0 KB/s";
     in-out property <string> stat_total: "0 MB / 0 MB";
     in-out property <string> stat_conns: "0";
+    in-out property <string> ext_ip_text: "…";
+    in-out property <bool> ext_ip_has_flag: false;
+    in-out property <image> ext_ip_flag_icon;
 
     in-out property <[ProfileItem]> profiles;
     in-out property <[SubItem]> subscriptions;
@@ -1064,6 +1179,8 @@ export component MainWindow inherits Window {
     in-out property <string> direct_rules;
     in-out property <string> proxy_rules;
     in-out property <string> block_rules;
+    in-out property <string> direct_apps;
+    in-out property <string> proxy_apps;
 
     in-out property <string> mixed_port: "2080";
     in-out property <string> local_dns: "local";
@@ -1072,6 +1189,7 @@ export component MainWindow inherits Window {
     in-out property <bool> autostart: false;
     in-out property <bool> auto_connect: false;
     in-out property <bool> start_minimized: false;
+    in-out property <int> hotkey_mode: 1; // 0=off, 1=Ctrl+Alt+V, 2=Ctrl+Shift+V, 3=F9
 
     in-out property <string> logs_text;
     in-out property <bool> auto_scroll_logs: true;
@@ -1110,12 +1228,16 @@ export component MainWindow inherits Window {
     callback set-proxy-mode(bool);
     callback set-routing-mode(int);
     callback set-sort-mode(int);
+    callback set-hotkey-mode(int);
+    callback refresh-ip();
     callback set-theme(bool);
     callback set-lang(bool);
     callback toggle-autostart(bool);
     callback mark-routing-dirty();
     callback save-settings(bool);
     callback select-profile(string);
+    callback toggle-expand-group(string);
+    callback select-group-node(string, int);
     callback delete-profile(string);
     callback ping-profile(string);
     callback ping-all();
@@ -1523,6 +1645,35 @@ export component MainWindow inherits Window {
                                                     Text { text: Tr.stat-conns; font-size: 11.5px; color: Theme.steel; }
                                                     Text { text: stat_conns; font-size: 14px; font-weight: 600; color: Theme.ink; }
                                                 }
+                                                Rectangle {
+                                                    horizontal-stretch: 1.5;
+                                                    min-width: 0;
+                                                    TouchArea {
+                                                        mouse-cursor: pointer;
+                                                        clicked => { root.refresh-ip(); }
+                                                    }
+                                                    VerticalLayout {
+                                                        Text { text: Tr.stat-ip; font-size: 11.5px; color: Theme.steel; }
+                                                        HorizontalLayout {
+                                                            spacing: 5px;
+                                                            min-width: 0;
+                                                            if ext_ip_has_flag : VerticalLayout {
+                                                                alignment: center;
+                                                                Image { source: ext_ip_flag_icon; width: 15px; height: 15px; image-fit: contain; }
+                                                            }
+                                                            Text {
+                                                                text: ext_ip_text;
+                                                                font-family: Theme.mono;
+                                                                font-size: 13px;
+                                                                font-weight: 600;
+                                                                color: conn_status == 2 ? Theme.green-ink : Theme.ink;
+                                                                overflow: elide;
+                                                                min-width: 0;
+                                                                vertical-alignment: center;
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1568,6 +1719,8 @@ export component MainWindow inherits Window {
                                                 show-actions: false;
                                                 show-country: sort_mode == 1;
                                                 select-clicked => { root.select-profile(p.id); }
+                                                toggle-expand-clicked => { root.toggle-expand-group(p.id); }
+                                                select-node-clicked(ni) => { root.select-group-node(p.id, ni); }
                                             }
                                         }
                                     }
@@ -1673,6 +1826,8 @@ export component MainWindow inherits Window {
                                                 ping-clicked => { root.ping-profile(p.id); }
                                                 edit-clicked => { root.open-edit-modal(p.id); }
                                                 delete-clicked => { root.delete-profile(p.id); }
+                                                toggle-expand-clicked => { root.toggle-expand-group(p.id); }
+                                                select-node-clicked(ni) => { root.select-group-node(p.id, ni); }
                                             }
                                         }
                                     }
@@ -1714,17 +1869,31 @@ export component MainWindow inherits Window {
                                                 VerticalLayout {
                                                     horizontal-stretch: 1; spacing: 5px;
                                                     Text { text: Tr.rules-direct; font-size: 12px; font-weight: 600; color: Theme.slate; }
-                                                    MonoBox { text <=> root.direct_rules; height: 210px; edited => { root.mark-routing-dirty(); } }
+                                                    MonoBox { text <=> root.direct_rules; height: 170px; edited => { root.mark-routing-dirty(); } }
                                                 }
                                                 VerticalLayout {
                                                     horizontal-stretch: 1; spacing: 5px;
                                                     Text { text: Tr.rules-proxy; font-size: 12px; font-weight: 600; color: Theme.slate; }
-                                                    MonoBox { text <=> root.proxy_rules; height: 210px; edited => { root.mark-routing-dirty(); } }
+                                                    MonoBox { text <=> root.proxy_rules; height: 170px; edited => { root.mark-routing-dirty(); } }
                                                 }
                                                 VerticalLayout {
                                                     horizontal-stretch: 1; spacing: 5px;
                                                     Text { text: Tr.rules-block; font-size: 12px; font-weight: 600; color: Theme.slate; }
-                                                    MonoBox { text <=> root.block_rules; height: 210px; edited => { root.mark-routing-dirty(); } }
+                                                    MonoBox { text <=> root.block_rules; height: 170px; edited => { root.mark-routing-dirty(); } }
+                                                }
+                                            }
+                                            Text { text: Tr.apps-hint; font-size: 12px; color: Theme.slate; }
+                                            HorizontalLayout {
+                                                spacing: 10px;
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1; spacing: 5px;
+                                                    Text { text: Tr.apps-direct; font-size: 12px; font-weight: 600; color: Theme.slate; }
+                                                    MonoBox { text <=> root.direct_apps; height: 105px; placeholder: "steam.exe"; edited => { root.mark-routing-dirty(); } }
+                                                }
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1; spacing: 5px;
+                                                    Text { text: Tr.apps-proxy; font-size: 12px; font-weight: 600; color: Theme.slate; }
+                                                    MonoBox { text <=> root.proxy_apps; height: 105px; placeholder: "discord.exe"; edited => { root.mark-routing-dirty(); } }
                                                 }
                                             }
                                             HorizontalLayout {
@@ -1838,6 +2007,31 @@ export component MainWindow inherits Window {
                                                     VerticalLayout { alignment: center; InfoBadge { tip: Tr.tip-minimized; show-tip(t, x, y) => { root.display-tip(t, x, y); } hide-tip => { root.hint_text = ""; } } }
                                                 }
                                                 VerticalLayout { alignment: center; IosSwitch { checked <=> root.start_minimized; toggled => { root.save-settings(true); } } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border; }
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                HorizontalLayout {
+                                                    alignment: start;
+                                                    spacing: 8px;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        Text { text: Tr.hotkey-label; font-size: 13px; font-weight: 500; color: Theme.ink; }
+                                                        Text { text: Tr.hotkey-sub; font-size: 11.5px; color: Theme.steel; }
+                                                    }
+                                                    VerticalLayout { alignment: center; InfoBadge { tip: Tr.tip-hotkey; show-tip(t, x, y) => { root.display-tip(t, x, y); } hide-tip => { root.hint_text = ""; } } }
+                                                }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    SegSlide4 {
+                                                        opt0: Tr.hotkey-off;
+                                                        opt1: "Ctrl+Alt+V";
+                                                        opt2: "Ctrl+Shift+V";
+                                                        opt3: "F9";
+                                                        active: hotkey_mode;
+                                                        selected(i) => { root.set-hotkey-mode(i); }
+                                                    }
+                                                }
                                             }
                                         }
                                     }

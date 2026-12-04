@@ -21,6 +21,16 @@ use std::time::Duration;
 
 slint::include_modules!();
 
+#[derive(Debug, Clone, Deserialize, Default)]
+struct ApiGroupState {
+    #[serde(default)]
+    selected: String,
+    #[serde(default)]
+    active_index: Option<usize>,
+    #[serde(default)]
+    delays: HashMap<String, u32>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct ApiStatus {
     status: String,
@@ -32,6 +42,8 @@ struct ApiStatus {
     daemon_ram_mb: f64,
     core_ram_mb: Option<f64>,
     traffic: ApiTraffic,
+    #[serde(default)]
+    group_state: Option<ApiGroupState>,
     config: AppConfig,
 }
 
@@ -48,6 +60,10 @@ struct UiShared {
     port: String,
     token: String,
     pings: Mutex<HashMap<String, Option<u32>>>,
+    node_pings: Mutex<HashMap<String, Vec<Option<u32>>>>,
+    expanded_groups: Mutex<HashSet<String>>,
+    ext_ip_state: Mutex<(String, String)>,
+    last_ip_key: Mutex<String>,
     last_status: Mutex<Option<ApiStatus>>,
     emoji_mem: Mutex<HashMap<String, Option<SharedPixelBuffer<Rgba8Pixel>>>>,
     emoji_fetching: Mutex<HashSet<String>>,
@@ -349,6 +365,41 @@ fn extract_country_lang(name: &str, en: bool) -> &'static str {
     if en { country_en(ru) } else { ru }
 }
 
+fn describe_node_parts(n: &NodeConfig) -> (String, String) {
+    let proto = match n.protocol {
+        Protocol::Vless => "VLESS",
+        Protocol::Vmess => "VMess",
+        Protocol::Trojan => "Trojan",
+        Protocol::Shadowsocks => "SS",
+        Protocol::Hysteria2 => "Hy2",
+        Protocol::Tuic => "TUIC",
+        Protocol::Socks => "SOCKS",
+    };
+    let tls = match n.tls {
+        TlsMode::Reality => "+Reality",
+        TlsMode::Tls => "+TLS",
+        TlsMode::None => "",
+    };
+    (format!("{proto}{tls}"), format!("{}:{}", n.server, n.port))
+}
+
+fn country_code_to_twemoji_hex(cc: &str) -> Option<String> {
+    let bytes: Vec<u8> = cc
+        .trim()
+        .to_ascii_uppercase()
+        .bytes()
+        .filter(u8::is_ascii_alphabetic)
+        .collect();
+    if bytes.len() != 2 {
+        return None;
+    }
+    Some(format!(
+        "{:x}-{:x}",
+        0x1F1E6u32 + (bytes[0] - b'A') as u32,
+        0x1F1E6u32 + (bytes[1] - b'A') as u32
+    ))
+}
+
 fn describe_profile_lang(p: &Profile, en: bool) -> String {
     match &p.kind {
         ProfileKind::RawJson(_) => "Raw JSON".to_string(),
@@ -366,21 +417,8 @@ fn describe_profile_lang(p: &Profile, en: bool) -> String {
             }
         }
         ProfileKind::Structured(n) => {
-            let proto = match n.protocol {
-                Protocol::Vless => "VLESS",
-                Protocol::Vmess => "VMess",
-                Protocol::Trojan => "Trojan",
-                Protocol::Shadowsocks => "SS",
-                Protocol::Hysteria2 => "Hy2",
-                Protocol::Tuic => "TUIC",
-                Protocol::Socks => "SOCKS",
-            };
-            let tls = match n.tls {
-                TlsMode::Reality => "+Reality",
-                TlsMode::Tls => "+TLS",
-                TlsMode::None => "",
-            };
-            format!("{proto}{tls} · {}:{}", n.server, n.port)
+            let (proto, addr) = describe_node_parts(n);
+            format!("{proto} · {addr}")
         }
     }
 }
@@ -419,6 +457,52 @@ fn show_toast(ui: &MainWindow, msg: &str) {
         }
     });
     TOAST_TIMER.with(|slot| *slot.borrow_mut() = Some(t));
+}
+
+fn apply_ext_ip_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, weak: &slint::Weak<MainWindow>) {
+    let (ip, cc) = shared.ext_ip_state.lock().unwrap().clone();
+    let en = ui.get_en_lang();
+    if ip.is_empty() {
+        ui.set_ext_ip_text(if en { "Checking…" } else { "Проверка…" }.into());
+        ui.set_ext_ip_has_flag(false);
+        return;
+    }
+    let label = if cc.is_empty() {
+        ip
+    } else {
+        format!("{ip} · {cc}")
+    };
+    ui.set_ext_ip_text(label.into());
+    if let Some(hex) = country_code_to_twemoji_hex(&cc)
+        && let Some(img) = get_or_fetch_twemoji(shared, &hex, weak.clone())
+    {
+        ui.set_ext_ip_has_flag(true);
+        ui.set_ext_ip_flag_icon(img);
+    } else {
+        ui.set_ext_ip_has_flag(false);
+    }
+}
+
+fn refresh_ip_async(shared: &Arc<UiShared>, weak: slint::Weak<MainWindow>) {
+    let sh = Arc::clone(shared);
+    std::thread::spawn(move || {
+        let res = sh.api_get("/api/ip").ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                if let Some(v) = res {
+                    let ip = v.get("ip").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let cc = v.get("country").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    if !ip.is_empty() {
+                        *sh.ext_ip_state.lock().unwrap() = (ip, cc);
+                    }
+                } else if sh.ext_ip_state.lock().unwrap().0.is_empty() {
+                    ui.set_ext_ip_text("—".into());
+                    return;
+                }
+                apply_ext_ip_to_ui(&ui, &sh, &weak);
+            }
+        });
+    });
 }
 
 fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
@@ -552,6 +636,38 @@ fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
     }
 
     let pings = shared.pings.lock().unwrap().clone();
+    let node_pings = shared.node_pings.lock().unwrap().clone();
+    let expanded_set = shared.expanded_groups.lock().unwrap().clone();
+    let gs = st.group_state.clone().unwrap_or_default();
+
+    // Auto-refresh external IP when connection state, active profile, or routing changes
+    let ip_key = format!(
+        "{}|{:?}|{:?}|{:?}|{:?}",
+        st.status,
+        st.config.active_profile_id,
+        st.config.settings.routing_mode,
+        st.config.settings.proxy_mode,
+        st.config.selected_nodes.get(st.config.active_profile_id.as_deref().unwrap_or(""))
+    );
+    if st.status != "connecting" {
+        let changed = {
+            let mut prev = shared.last_ip_key.lock().unwrap();
+            if *prev == ip_key {
+                false
+            } else {
+                *prev = ip_key;
+                true
+            }
+        };
+        if changed {
+            *shared.ext_ip_state.lock().unwrap() = (String::new(), String::new());
+            apply_ext_ip_to_ui(ui, shared, &weak);
+            refresh_ip_async(shared, weak.clone());
+        } else {
+            apply_ext_ip_to_ui(ui, shared, &weak);
+        }
+    }
+
     let mut profs = st.config.profiles.clone();
     if sort_idx == 1 {
         profs.sort_by(|a, b| {
@@ -588,13 +704,20 @@ fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
                 Some(None) => "x".to_string(),
                 None => String::new(),
             };
-            format!("{}:{}:{ping_s}:{flag_ready}", p.id, p.name)
+            let exp = expanded_set.contains(&p.id);
+            let sel_n = st.config.selected_nodes.get(&p.id).copied();
+            let np = if exp {
+                format!("{:?}", node_pings.get(&p.id))
+            } else {
+                String::new()
+            };
+            format!("{}:{}:{ping_s}:{flag_ready}:{exp}:{sel_n:?}:{np}", p.id, p.name)
         })
         .collect::<Vec<_>>()
         .join("|")
         + &format!(
-            "#act={:?}#sort={sort_idx}#en={en}",
-            st.config.active_profile_id
+            "#act={:?}#sort={sort_idx}#en={en}#gs={:?}:{:?}",
+            st.config.active_profile_id, gs.selected, gs.active_index
         );
 
     let need_profiles = {
@@ -619,6 +742,54 @@ fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
                     Some(None) => ("timeout".to_string(), 2),
                     None => (String::new(), 0),
                 };
+                let is_active_prof = st.config.active_profile_id.as_deref() == Some(p.id.as_str());
+                let is_group = matches!(&p.kind, ProfileKind::Group(n) if n.len() > 1);
+                let expanded = is_group && expanded_set.contains(&p.id);
+                let mut node_items = Vec::new();
+                if expanded && let ProfileKind::Group(nodes) = &p.kind {
+                    let sel_idx = st.config.selected_nodes.get(&p.id).copied();
+                    let live_idx = if is_active_prof && conn_code == 2 {
+                        gs.active_index
+                    } else {
+                        None
+                    };
+                    let auto_sub = match live_idx.and_then(|i| nodes.get(i)) {
+                        Some(n) if sel_idx.is_none() => format!("-> {} · {}:{}", describe_node_parts(n).0, n.server, n.port),
+                        _ => if en { "Fastest node (urltest)".to_string() } else { "Автовыбор (urltest)".to_string() },
+                    };
+                    node_items.push(GroupNodeItem {
+                        idx: -1,
+                        title: if en { "Auto (urltest)" } else { "Авто (urltest)" }.into(),
+                        subtitle: auto_sub.into(),
+                        ping_text: "".into(),
+                        ping_state: 0,
+                        active: sel_idx.is_none(),
+                    });
+                    let tcp_list = node_pings.get(&p.id);
+                    for (i, n) in nodes.iter().enumerate() {
+                        let (proto, addr) = describe_node_parts(n);
+                        let clash_ms = if is_active_prof && conn_code == 2 {
+                            gs.delays.get(&format!("n{i}")).copied()
+                        } else {
+                            None
+                        };
+                        let tcp_ms = tcp_list.and_then(|v| v.get(i).copied());
+                        let (n_ping_txt, n_ping_st) = match clash_ms.map(Some).or(tcp_ms) {
+                            Some(Some(ms)) => (format!("{ms} ms"), 1),
+                            Some(None) => ("timeout".to_string(), 2),
+                            None => (String::new(), 0),
+                        };
+                        let is_node_act = sel_idx == Some(i) || (sel_idx.is_none() && live_idx == Some(i));
+                        node_items.push(GroupNodeItem {
+                            idx: i as i32,
+                            title: format!("{}. {}", i + 1, proto).into(),
+                            subtitle: addr.into(),
+                            ping_text: n_ping_txt.into(),
+                            ping_state: n_ping_st,
+                            active: is_node_act,
+                        });
+                    }
+                }
                 ProfileItem {
                     id: p.id.clone().into(),
                     title: if clean_title.is_empty() {
@@ -631,9 +802,12 @@ fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
                     country: extract_country_lang(&p.name, en).into(),
                     ping_text: ping_text.into(),
                     ping_state,
-                    selected: st.config.active_profile_id.as_deref() == Some(p.id.as_str()),
+                    selected: is_active_prof,
                     has_flag: flag_img.is_some(),
                     flag_icon: flag_img.unwrap_or_default(),
+                    is_group,
+                    expanded,
+                    nodes: ModelRc::new(VecModel::from(node_items)),
                 }
             })
             .collect();
@@ -675,6 +849,8 @@ fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
         ui.set_direct_rules(s.direct_rules.join("\n").into());
         ui.set_proxy_rules(s.proxy_rules.join("\n").into());
         ui.set_block_rules(s.block_rules.join("\n").into());
+        ui.set_direct_apps(s.direct_apps.join("\n").into());
+        ui.set_proxy_apps(s.proxy_apps.join("\n").into());
         ui.set_mixed_port(s.mixed_port.to_string().into());
         ui.set_local_dns(s.local_dns.clone().into());
         ui.set_dns_preset(match s.dns_preset {
@@ -687,6 +863,12 @@ fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
         ui.set_autostart(s.autostart);
         ui.set_auto_connect(s.auto_connect);
         ui.set_start_minimized(s.start_minimized);
+        ui.set_hotkey_mode(match s.hotkey.as_str() {
+            "Ctrl+Alt+V" => 1,
+            "Ctrl+Shift+V" => 2,
+            "F9" => 3,
+            _ => 0,
+        });
     }
 }
 
@@ -707,6 +889,14 @@ fn collect_settings_from_ui(ui: &MainWindow, base: &Settings) -> Settings {
     next.direct_rules = parse_lines(ui.get_direct_rules());
     next.proxy_rules = parse_lines(ui.get_proxy_rules());
     next.block_rules = parse_lines(ui.get_block_rules());
+    next.direct_apps = parse_lines(ui.get_direct_apps());
+    next.proxy_apps = parse_lines(ui.get_proxy_apps());
+    next.hotkey = match ui.get_hotkey_mode() {
+        1 => "Ctrl+Alt+V".to_string(),
+        2 => "Ctrl+Shift+V".to_string(),
+        3 => "F9".to_string(),
+        _ => String::new(),
+    };
     next.mixed_port = ui.get_mixed_port().trim().parse::<u16>().unwrap_or(2080);
     next.dns_preset = match ui.get_dns_preset() {
         1 => DnsPreset::Google,
@@ -796,6 +986,10 @@ pub fn run_ui_window() -> Result<(), String> {
         port,
         token,
         pings: Mutex::new(HashMap::new()),
+        node_pings: Mutex::new(HashMap::new()),
+        expanded_groups: Mutex::new(HashSet::new()),
+        ext_ip_state: Mutex::new((String::new(), String::new())),
+        last_ip_key: Mutex::new(String::new()),
         last_status: Mutex::new(None),
         emoji_mem: Mutex::new(HashMap::new()),
         emoji_fetching: Mutex::new(HashSet::new()),
@@ -974,6 +1168,118 @@ pub fn run_ui_window() -> Result<(), String> {
                 }
             }
             f(true);
+        });
+    }
+    {
+        let f = save_settings_impl.clone();
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_set_hotkey_mode(move |m| {
+            if let Some(u) = weak.upgrade() {
+                u.set_hotkey_mode(m);
+                let hk = match m {
+                    1 => "Ctrl+Alt+V",
+                    2 => "Ctrl+Shift+V",
+                    3 => "F9",
+                    _ => "",
+                };
+                if let Some(st) = sh.last_status.lock().unwrap().as_mut() {
+                    st.config.settings.hotkey = hk.to_string();
+                }
+            }
+            f(true);
+        });
+    }
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_refresh_ip(move || {
+            if let Some(u) = weak.upgrade() {
+                *sh.ext_ip_state.lock().unwrap() = (String::new(), String::new());
+                apply_ext_ip_to_ui(&u, &sh, &weak);
+                refresh_ip_async(&sh, weak.clone());
+            }
+        });
+    }
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_toggle_expand_group(move |id| {
+            let id_s = id.to_string();
+            let newly_expanded = {
+                let mut set = sh.expanded_groups.lock().unwrap();
+                if set.contains(&id_s) {
+                    set.remove(&id_s);
+                    false
+                } else {
+                    set.insert(id_s.clone());
+                    true
+                }
+            };
+            if let Some(u) = weak.upgrade()
+                && let Some(st) = sh.last_status.lock().unwrap().clone()
+            {
+                apply_status_to_ui(&u, &sh, &st);
+            }
+            if newly_expanded {
+                let sh2 = Arc::clone(&sh);
+                let w2 = weak.clone();
+                std::thread::spawn(move || {
+                    if let Ok(val) = sh2.api_post("/api/profiles/ping-nodes", &json!({"id": id_s}))
+                        && let Some(arr) = val.get("results").and_then(|x| x.as_array())
+                    {
+                        let list: Vec<Option<u32>> = arr.iter().map(|v| v.as_u64().map(|n| n as u32)).collect();
+                        sh2.node_pings.lock().unwrap().insert(id_s, list);
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(u) = w2.upgrade()
+                                && let Some(st) = sh2.last_status.lock().unwrap().clone()
+                            {
+                                apply_status_to_ui(&u, &sh2, &st);
+                            }
+                        });
+                    }
+                });
+            }
+        });
+    }
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_select_group_node(move |pid, node_idx| {
+            let pid_s = pid.to_string();
+            let node_opt = if node_idx >= 0 { Some(node_idx as usize) } else { None };
+            if let Some(u) = weak.upgrade() {
+                let snap = {
+                    let mut guard = sh.last_status.lock().unwrap();
+                    if let Some(st) = guard.as_mut() {
+                        if let Some(n) = node_opt {
+                            st.config.selected_nodes.insert(pid_s.clone(), n);
+                        } else {
+                            st.config.selected_nodes.remove(&pid_s);
+                        }
+                    }
+                    guard.clone()
+                };
+                if let Some(st) = snap {
+                    apply_status_to_ui(&u, &sh, &st);
+                }
+            }
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            std::thread::spawn(move || {
+                let res = sh2.api_post(
+                    "/api/profiles/select-node",
+                    &json!({"profile_id": pid_s, "node_index": node_idx}),
+                );
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = w2.upgrade() {
+                        if let Err(e) = res {
+                            show_toast(&u, &e);
+                        }
+                        refresh_async(&sh2, w2, false);
+                    }
+                });
+            });
         });
     }
     {

@@ -61,9 +61,13 @@ fn main() {
     start_http_server(Arc::clone(&daemon), listener);
 
     let start_minimized = args.iter().any(|a| a == "--minimized");
-    let (auto_connect, cfg_minimized) = {
+    let (auto_connect, cfg_minimized, hotkey_spec) = {
         let cfg = config::AppConfig::load();
-        (cfg.settings.auto_connect, cfg.settings.start_minimized)
+        (
+            cfg.settings.auto_connect,
+            cfg.settings.start_minimized,
+            cfg.settings.hotkey.clone(),
+        )
     };
 
     if auto_connect {
@@ -79,6 +83,9 @@ fn main() {
 
     let d_for_tray = Arc::clone(&daemon);
     run_tray_loop(d_for_tray, |notifier| {
+        if let Some((mods, vk)) = config::parse_hotkey(&hotkey_spec) {
+            notifier.set_hotkey(mods, vk);
+        }
         daemon.set_tray(notifier);
     });
 

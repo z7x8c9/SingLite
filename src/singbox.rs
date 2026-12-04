@@ -1,6 +1,6 @@
 use crate::config::{
     AppConfig, DnsPreset, NodeConfig, Profile, ProfileKind, Protocol, ProxyMode, RoutingMode,
-    Settings, TlsMode, Transport, data_dir,
+    Settings, TlsMode, Transport, data_dir, split_app_rules,
 };
 use serde_json::{Map, Value, json};
 use std::fs;
@@ -38,6 +38,7 @@ pub fn build_runtime_config(
         ProfileKind::Structured(node) => Ok(generate_structured_config(
             &app.settings,
             std::slice::from_ref(node.as_ref()),
+            None,
             clash_port,
             clash_secret,
         )),
@@ -45,9 +46,15 @@ pub fn build_runtime_config(
             if nodes.is_empty() {
                 return Err("Пустая группа узлов".to_string());
             }
+            let selected = app
+                .selected_nodes
+                .get(&profile.id)
+                .copied()
+                .filter(|&i| i < nodes.len());
             Ok(generate_structured_config(
                 &app.settings,
                 nodes,
+                selected,
                 clash_port,
                 clash_secret,
             ))
@@ -58,6 +65,7 @@ pub fn build_runtime_config(
 fn generate_structured_config(
     settings: &Settings,
     nodes: &[NodeConfig],
+    selected_node: Option<usize>,
     clash_port: u16,
     clash_secret: &str,
 ) -> Value {
@@ -84,21 +92,38 @@ fn generate_structured_config(
     if nodes.len() == 1 {
         outbounds.push(build_proxy_outbound(&nodes[0], "proxy"));
     } else {
-        let mut tags = Vec::with_capacity(nodes.len());
+        let mut node_tags = Vec::with_capacity(nodes.len());
         for (i, n) in nodes.iter().enumerate() {
             let tag = format!("n{i}");
             outbounds.push(build_proxy_outbound(n, &tag));
-            tags.push(tag);
+            node_tags.push(tag);
         }
+        let mut selector_outbounds = Vec::with_capacity(node_tags.len() + 1);
+        selector_outbounds.push("auto".to_string());
+        selector_outbounds.extend(node_tags.iter().cloned());
+        let default_tag = selected_node
+            .filter(|&i| i < nodes.len())
+            .map(|i| format!("n{i}"))
+            .unwrap_or_else(|| "auto".to_string());
+
         outbounds.insert(
             0,
             json!({
                 "type": "urltest",
-                "tag": "proxy",
-                "outbounds": tags,
+                "tag": "auto",
+                "outbounds": node_tags,
                 "url": "http://cp.cloudflare.com/generate_204",
                 "interval": "3m",
                 "tolerance": 80
+            }),
+        );
+        outbounds.insert(
+            0,
+            json!({
+                "type": "selector",
+                "tag": "proxy",
+                "outbounds": selector_outbounds,
+                "default": default_tag
             }),
         );
     }
@@ -176,6 +201,22 @@ fn generate_structured_config(
     if let Some(rule) = make_match_rule(&block_domains, &block_ips) {
         let mut obj = rule;
         obj.insert("action".to_string(), json!("reject"));
+        route_rules.push(Value::Object(obj));
+    }
+
+    // Per-app split tunneling evaluated before domain rules
+    let (proxy_app_names, proxy_app_paths) = split_app_rules(&settings.proxy_apps);
+    let (direct_app_names, direct_app_paths) = split_app_rules(&settings.direct_apps);
+    if settings.routing_mode != RoutingMode::Global
+        && let Some(mut obj) = make_process_rule(&proxy_app_names, &proxy_app_paths)
+    {
+        obj.insert("outbound".to_string(), json!("proxy"));
+        route_rules.push(Value::Object(obj));
+    }
+    if settings.routing_mode != RoutingMode::Whitelist
+        && let Some(mut obj) = make_process_rule(&direct_app_names, &direct_app_paths)
+    {
+        obj.insert("outbound".to_string(), json!("direct"));
         route_rules.push(Value::Object(obj));
     }
 
@@ -258,6 +299,20 @@ fn make_match_rule(domains: &[String], ips: &[String]) -> Option<Map<String, Val
     }
     if !ips.is_empty() {
         obj.insert("ip_cidr".to_string(), json!(ips));
+    }
+    Some(obj)
+}
+
+fn make_process_rule(names: &[String], paths: &[String]) -> Option<Map<String, Value>> {
+    if names.is_empty() && paths.is_empty() {
+        return None;
+    }
+    let mut obj = Map::new();
+    if !names.is_empty() {
+        obj.insert("process_name".to_string(), json!(names));
+    }
+    if !paths.is_empty() {
+        obj.insert("process_path".to_string(), json!(paths));
     }
     Some(obj)
 }
@@ -581,6 +636,16 @@ pub fn tcp_ping(profile: &Profile) -> Option<u32> {
     ping_addr(host, port)
 }
 
+pub fn tcp_ping_nodes(nodes: &[NodeConfig]) -> Vec<Option<u32>> {
+    std::thread::scope(|s| {
+        let handles: Vec<_> = nodes
+            .iter()
+            .map(|n| s.spawn(move || ping_addr(&n.server, n.port)))
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap_or(None)).collect()
+    })
+}
+
 fn ping_addr(host: &str, port: u16) -> Option<u32> {
     let addr = (host, port).to_socket_addrs().ok()?.next()?;
     let start = Instant::now();
@@ -651,14 +716,36 @@ mod tests {
         };
 
         let cfg = build_runtime_config(&app, &prof, 19090, "sec").unwrap();
-        assert_eq!(cfg["outbounds"][0]["type"], "urltest");
+        assert_eq!(cfg["outbounds"][0]["type"], "selector");
         assert_eq!(cfg["outbounds"][0]["tag"], "proxy");
-        assert_eq!(cfg["outbounds"][0]["outbounds"], json!(["n0", "n1"]));
+        assert_eq!(cfg["outbounds"][0]["default"], "auto");
+        assert_eq!(cfg["outbounds"][0]["outbounds"], json!(["auto", "n0", "n1"]));
+        assert_eq!(cfg["outbounds"][1]["type"], "urltest");
+        assert_eq!(cfg["outbounds"][1]["tag"], "auto");
         assert_eq!(
-            cfg["outbounds"][1]["transport"]["headers"]["X-Whitelist-Header"],
+            cfg["outbounds"][2]["transport"]["headers"]["X-Whitelist-Header"],
             "val1"
         );
-        assert_eq!(cfg["outbounds"][2]["type"], "hysteria2");
-        assert!(cfg["outbounds"][2]["tls"]["utls"].is_null());
+        assert_eq!(cfg["outbounds"][3]["type"], "hysteria2");
+        assert!(cfg["outbounds"][3]["tls"]["utls"].is_null());
+    }
+
+    #[test]
+    fn generates_process_split_tunnel_rules() {
+        let mut app = AppConfig::default();
+        app.settings.proxy_mode = ProxyMode::Tun;
+        app.settings.direct_apps = vec!["cs2.exe".to_string(), r"C:\Games\dota2.exe".to_string()];
+        app.settings.proxy_apps = vec!["discord.exe".to_string()];
+        let prof = parse_share_link(
+            "vless://11111111-2222-3333-4444-555555555555@vpn.example.com:443#Test",
+            None,
+        )
+        .unwrap();
+        let cfg = build_runtime_config(&app, &prof, 19090, "sec").unwrap();
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        assert!(rules.iter().any(|r| r["process_name"] == json!(["discord.exe"]) && r["outbound"] == "proxy"));
+        assert!(rules.iter().any(|r| r["process_name"] == json!(["cs2.exe"])
+            && r["process_path"] == json!([r"C:\Games\dota2.exe"])
+            && r["outbound"] == "direct"));
     }
 }

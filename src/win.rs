@@ -33,6 +33,9 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
+};
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
     Shell_NotifyIconW, ShellExecuteW,
@@ -44,7 +47,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsZoomed, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage,
     RegisterClassW, RegisterWindowMessageW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SendMessageW,
     SetForegroundWindow, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_COMMAND, WM_DESTROY,
+    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY,
     WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETICON, WNDCLASSW,
 };
 
@@ -489,6 +492,8 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const WM_TRAY_UPDATE: u32 = WM_APP + 2;
 const WM_TRAY_QUIT: u32 = WM_APP + 3;
+const WM_TRAY_HOTKEY: u32 = WM_APP + 4;
+const HOTKEY_TOGGLE_ID: i32 = 1;
 
 const CMD_OPEN: usize = 1001;
 const CMD_TOGGLE: usize = 1002;
@@ -521,6 +526,12 @@ impl TrayNotifier {
     pub fn quit(&self) {
         unsafe {
             PostMessageW(self.hwnd as HWND, WM_TRAY_QUIT, 0, 0);
+        }
+    }
+
+    pub fn set_hotkey(&self, mods: u32, vk: u32) {
+        unsafe {
+            PostMessageW(self.hwnd as HWND, WM_TRAY_HOTKEY, mods as usize, vk as isize);
         }
     }
 }
@@ -650,8 +661,24 @@ unsafe extern "system" fn tray_wnd_proc(
                 update_tray_icon(state);
                 Action::Handled(0)
             }
+            WM_TRAY_HOTKEY => {
+                unsafe {
+                    UnregisterHotKey(hwnd, HOTKEY_TOGGLE_ID);
+                    if lparam != 0 {
+                        RegisterHotKey(
+                            hwnd,
+                            HOTKEY_TOGGLE_ID,
+                            (wparam as u32) | MOD_NOREPEAT,
+                            lparam as u32,
+                        );
+                    }
+                }
+                Action::Handled(0)
+            }
+            WM_HOTKEY => Action::Command(state.handler.clone(), CMD_TOGGLE),
             WM_TRAY_QUIT => {
                 unsafe {
+                    UnregisterHotKey(hwnd, HOTKEY_TOGGLE_ID);
                     Shell_NotifyIconW(NIM_DELETE, &state.nid);
                     PostQuitMessage(0);
                 }
@@ -671,6 +698,7 @@ unsafe extern "system" fn tray_wnd_proc(
             WM_COMMAND => Action::Command(state.handler.clone(), wparam & 0xFFFF),
             WM_DESTROY => {
                 unsafe {
+                    UnregisterHotKey(hwnd, HOTKEY_TOGGLE_ID);
                     Shell_NotifyIconW(NIM_DELETE, &state.nid);
                     DestroyIcon(state.icon_disconnected);
                     DestroyIcon(state.icon_connecting);
