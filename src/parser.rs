@@ -1,0 +1,851 @@
+use crate::config::{NodeConfig, Profile, ProfileKind, Protocol, TlsMode, Transport, new_id};
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+use serde_json::Value;
+use std::collections::HashMap;
+use url::Url;
+
+pub fn decode_base64_flex(input: &str) -> Result<Vec<u8>, String> {
+    let trimmed = input.trim().replace(['\r', '\n', ' '], "");
+    for engine in [&STANDARD, &STANDARD_NO_PAD, &URL_SAFE, &URL_SAFE_NO_PAD] {
+        if let Ok(bytes) = engine.decode(&trimmed) {
+            return Ok(bytes);
+        }
+    }
+    Err("Invalid base64 payload".to_string())
+}
+
+pub fn decode_base64_str(input: &str) -> Result<String, String> {
+    let bytes = decode_base64_flex(input)?;
+    String::from_utf8(bytes).map_err(|e| format!("Invalid UTF-8 in base64: {e}"))
+}
+
+pub struct ImportOutcome {
+    pub profiles: Vec<Profile>,
+    pub skipped: usize,
+}
+
+pub fn import_text(input: &str, subscription_id: Option<&str>) -> Result<ImportOutcome, String> {
+    let trimmed = input.trim().trim_start_matches('\u{feff}');
+    if trimmed.is_empty() {
+        return Err("Пустой ввод".to_string());
+    }
+
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        return import_json_configs(trimmed, subscription_id);
+    }
+
+    let expanded = if !trimmed.contains("://")
+        && let Ok(decoded) = decode_base64_str(trimmed)
+        && (decoded.contains("://") || decoded.trim_start().starts_with('{') || decoded.trim_start().starts_with('['))
+    {
+        decoded
+    } else {
+        trimmed.to_string()
+    };
+
+    let trimmed_exp = expanded.trim().trim_start_matches('\u{feff}');
+    if trimmed_exp.starts_with('{') || trimmed_exp.starts_with('[') {
+        return import_json_configs(trimmed_exp, subscription_id);
+    }
+
+    let mut profiles = Vec::new();
+    for line in expanded.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Ok(profile) = parse_share_link(line, subscription_id) {
+            profiles.push(profile);
+        }
+    }
+
+    if profiles.is_empty() {
+        Err("Не найдено поддерживаемых ссылок (vless, vmess, trojan, ss, hy2, tuic, socks) или JSON"
+            .to_string())
+    } else {
+        Ok(ImportOutcome { profiles, skipped: 0 })
+    }
+}
+
+fn import_json_configs(raw: &str, subscription_id: Option<&str>) -> Result<ImportOutcome, String> {
+    let val: Value = serde_json::from_str(raw).map_err(|e| format!("Некорректный JSON: {e}"))?;
+    let items: Vec<&Value> = match &val {
+        Value::Array(arr) => arr.iter().collect(),
+        Value::Object(_) => vec![&val],
+        _ => return Err("Ожидался JSON-объект или массив конфигураций".to_string()),
+    };
+
+    let mut profiles = Vec::new();
+    let mut skipped = 0usize;
+
+    for item in items {
+        let Some(outbounds) = item.get("outbounds").and_then(|o| o.as_array()) else {
+            continue;
+        };
+
+        // Detect Xray JSON (uses "protocol") vs sing-box JSON (uses "type")
+        let is_xray = outbounds.iter().any(|o| o.get("protocol").is_some());
+        if is_xray {
+            match parse_xray_entry(item, outbounds, subscription_id) {
+                Some(Ok(prof)) => profiles.push(prof),
+                Some(Err(())) => skipped += 1,
+                None => {}
+            }
+        } else {
+            let name = item
+                .get("remarks")
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    outbounds.iter().find_map(|ob| {
+                        let t = ob.get("type").and_then(|x| x.as_str()).unwrap_or("");
+                        if !matches!(t, "direct" | "block" | "dns" | "selector" | "urltest") {
+                            ob.get("tag").and_then(|x| x.as_str()).map(str::to_string)
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .unwrap_or_else(|| "Custom sing-box JSON".to_string());
+            let raw_item = serde_json::to_string_pretty(item).unwrap_or_else(|_| raw.to_string());
+            profiles.push(Profile {
+                id: new_id("prof"),
+                name,
+                subscription_id: subscription_id.map(str::to_string),
+                raw_link: None,
+                kind: ProfileKind::RawJson(raw_item),
+            });
+        }
+    }
+
+    if profiles.is_empty() {
+        if skipped > 0 {
+            Err("В JSON найдены только узлы с неподдерживаемым ядром sing-box транспортом (например xhttp)".to_string())
+        } else {
+            Err("В JSON не найдено подходящих конфигураций с секцией outbounds".to_string())
+        }
+    } else {
+        Ok(ImportOutcome { profiles, skipped })
+    }
+}
+
+fn parse_xray_entry(
+    entry: &Value,
+    outbounds: &[Value],
+    subscription_id: Option<&str>,
+) -> Option<Result<Profile, ()>> {
+    let mut nodes: Vec<NodeConfig> = Vec::new();
+    let mut saw_proxy = false;
+
+    for ob in outbounds {
+        let proto = ob
+            .get("protocol")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(proto.as_str(), "" | "freedom" | "blackhole" | "loopback" | "dns") {
+            continue;
+        }
+        saw_proxy = true;
+        if let Some(node) = parse_xray_outbound(ob, &proto) {
+            let dup = nodes.iter().any(|n| {
+                n.protocol == node.protocol
+                    && n.server == node.server
+                    && n.port == node.port
+                    && n.uuid == node.uuid
+                    && n.password == node.password
+                    && n.sni == node.sni
+                    && n.path == node.path
+            });
+            if !dup {
+                nodes.push(node);
+            }
+        }
+    }
+
+    if !saw_proxy {
+        return None;
+    }
+    if nodes.is_empty() {
+        return Some(Err(()));
+    }
+
+    let remarks = entry
+        .get("remarks")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let desc = entry
+        .get("meta")
+        .and_then(|m| m.get("serverDescription"))
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let name = match (remarks, desc) {
+        (Some(r), Some(d)) if !r.contains(d) => format!("{r} · {d}"),
+        (Some(r), _) => r,
+        (None, _) => format!("{}:{}", nodes[0].server, nodes[0].port),
+    };
+
+    let kind = if nodes.len() == 1 {
+        ProfileKind::Structured(Box::new(nodes.into_iter().next().unwrap()))
+    } else {
+        ProfileKind::Group(nodes)
+    };
+
+    Some(Ok(Profile {
+        id: new_id("prof"),
+        name,
+        subscription_id: subscription_id.map(str::to_string),
+        raw_link: None,
+        kind,
+    }))
+}
+
+fn parse_xray_outbound(ob: &Value, proto: &str) -> Option<NodeConfig> {
+    let settings = ob.get("settings")?;
+    let stream = ob.get("streamSettings");
+    let net = stream
+        .and_then(|s| s.get("network"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("tcp")
+        .to_ascii_lowercase();
+
+    // sing-box 1.14 does not implement Xray's xhttp/splithttp transport
+    if matches!(net.as_str(), "xhttp" | "splithttp") {
+        return None;
+    }
+
+    let mut node = NodeConfig::default();
+
+    match proto {
+        "vless" => {
+            let vnext = settings.get("vnext")?.as_array()?.first()?;
+            let user = vnext.get("users")?.as_array()?.first()?;
+            node.protocol = Protocol::Vless;
+            node.server = vnext.get("address")?.as_str()?.to_string();
+            node.port = vnext.get("port")?.as_u64()? as u16;
+            node.uuid = user.get("id")?.as_str()?.to_string();
+            node.flow = user
+                .get("flow")
+                .and_then(|x| x.as_str())
+                .unwrap_or_default()
+                .to_string();
+        }
+        "vmess" => {
+            let vnext = settings.get("vnext")?.as_array()?.first()?;
+            let user = vnext.get("users")?.as_array()?.first()?;
+            node.protocol = Protocol::Vmess;
+            node.server = vnext.get("address")?.as_str()?.to_string();
+            node.port = vnext.get("port")?.as_u64()? as u16;
+            node.uuid = user.get("id")?.as_str()?.to_string();
+        }
+        "trojan" => {
+            let srv = settings.get("servers")?.as_array()?.first()?;
+            node.protocol = Protocol::Trojan;
+            node.server = srv.get("address")?.as_str()?.to_string();
+            node.port = srv.get("port")?.as_u64()? as u16;
+            node.password = srv.get("password")?.as_str()?.to_string();
+        }
+        "shadowsocks" => {
+            let srv = settings.get("servers")?.as_array()?.first()?;
+            node.protocol = Protocol::Shadowsocks;
+            node.server = srv.get("address")?.as_str()?.to_string();
+            node.port = srv.get("port")?.as_u64()? as u16;
+            node.method = srv.get("method")?.as_str()?.to_string();
+            node.password = srv.get("password")?.as_str()?.to_string();
+        }
+        "hysteria" | "hysteria2" => {
+            node.protocol = Protocol::Hysteria2;
+            node.server = settings.get("address")?.as_str()?.to_string();
+            node.port = settings.get("port")?.as_u64()? as u16;
+            node.password = stream
+                .and_then(|s| s.get("hysteriaSettings"))
+                .and_then(|h| h.get("auth"))
+                .and_then(|x| x.as_str())
+                .unwrap_or_default()
+                .to_string();
+            node.tls = TlsMode::Tls;
+        }
+        "socks" => {
+            let srv = settings.get("servers")?.as_array()?.first()?;
+            node.protocol = Protocol::Socks;
+            node.server = srv.get("address")?.as_str()?.to_string();
+            node.port = srv.get("port")?.as_u64()? as u16;
+            if let Some(u) = srv.get("users").and_then(|x| x.as_array()).and_then(|a| a.first()) {
+                node.uuid = u.get("user").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+                node.password = u.get("pass").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+            }
+        }
+        _ => return None,
+    }
+
+    if let Some(s) = stream {
+        node.transport = match net.as_str() {
+            "ws" | "websocket" => {
+                if let Some(ws) = s.get("wsSettings") {
+                    node.path = ws.get("path").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+                    node.host = ws.get("host").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+                    if let Some(hdrs) = ws.get("headers").and_then(|x| x.as_object()) {
+                        for (k, v) in hdrs {
+                            if let Some(vs) = v.as_str() {
+                                node.headers.insert(k.clone(), vs.to_string());
+                            }
+                        }
+                    }
+                }
+                Transport::Ws
+            }
+            "grpc" => {
+                if let Some(grpc) = s.get("grpcSettings") {
+                    node.path = grpc
+                        .get("serviceName")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                }
+                Transport::Grpc
+            }
+            "httpupgrade" => {
+                if let Some(hu) = s.get("httpupgradeSettings") {
+                    node.path = hu.get("path").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+                    node.host = hu.get("host").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+                }
+                Transport::HttpUpgrade
+            }
+            _ => Transport::Tcp,
+        };
+
+        let sec = s
+            .get("security")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match sec.as_str() {
+            "reality" => {
+                node.tls = TlsMode::Reality;
+                if let Some(rs) = s.get("realitySettings") {
+                    node.sni = rs.get("serverName").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+                    node.reality_public_key = rs.get("publicKey").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+                    node.reality_short_id = rs.get("shortId").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+                    if let Some(fp) = rs.get("fingerprint").and_then(|x| x.as_str())
+                        && !fp.is_empty()
+                    {
+                        node.fingerprint = fp.to_string();
+                    }
+                }
+            }
+            "tls" => {
+                node.tls = TlsMode::Tls;
+                if let Some(ts) = s.get("tlsSettings") {
+                    node.sni = ts.get("serverName").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+                    if let Some(fp) = ts.get("fingerprint").and_then(|x| x.as_str())
+                        && !fp.is_empty()
+                    {
+                        node.fingerprint = fp.to_string();
+                    }
+                    if let Some(alpn) = ts.get("alpn").and_then(|x| x.as_array()) {
+                        node.alpn = alpn
+                            .iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect();
+                    }
+                    let verify_by_name = ts
+                        .get("verifyPeerCertByName")
+                        .and_then(|x| x.as_str())
+                        .is_some_and(|v| !v.is_empty() && v != node.sni);
+                    let pinned = ts
+                        .get("pinnedPeerCertSha256")
+                        .and_then(|x| x.as_str())
+                        .is_some_and(|v| !v.is_empty());
+                    node.insecure = ts
+                        .get("allowInsecure")
+                        .and_then(|x| x.as_bool())
+                        .unwrap_or(false)
+                        || verify_by_name
+                        || pinned;
+                }
+            }
+            _ => {
+                if node.protocol != Protocol::Hysteria2 {
+                    node.tls = TlsMode::None;
+                }
+            }
+        }
+    }
+
+    Some(node)
+}
+
+pub fn parse_share_link(link: &str, subscription_id: Option<&str>) -> Result<Profile, String> {
+    let link = link.trim();
+    let lower = link.to_ascii_lowercase();
+    let (name, node) = if lower.starts_with("vless://") {
+        parse_vless(link)?
+    } else if lower.starts_with("vmess://") {
+        parse_vmess(link)?
+    } else if lower.starts_with("trojan://") {
+        parse_trojan(link)?
+    } else if lower.starts_with("ss://") {
+        parse_shadowsocks(link)?
+    } else if lower.starts_with("hy2://") || lower.starts_with("hysteria2://") {
+        parse_hysteria2(link)?
+    } else if lower.starts_with("tuic://") {
+        parse_tuic(link)?
+    } else if lower.starts_with("socks://") || lower.starts_with("socks5://") {
+        parse_socks(link)?
+    } else {
+        return Err("Неподдерживаемая схема ссылки".to_string());
+    };
+
+    Ok(Profile {
+        id: new_id("prof"),
+        name: if name.trim().is_empty() {
+            format!("{}:{}", node.server, node.port)
+        } else {
+            name
+        },
+        subscription_id: subscription_id.map(str::to_string),
+        raw_link: Some(link.to_string()),
+        kind: ProfileKind::Structured(Box::new(node)),
+    })
+}
+
+fn query_map(url: &Url) -> HashMap<String, String> {
+    url.query_pairs()
+        .map(|(k, v)| (k.to_ascii_lowercase(), v.into_owned()))
+        .collect()
+}
+
+fn decode_fragment(url: &Url) -> String {
+    url.fragment().map(percent_decode_str).unwrap_or_default()
+}
+
+fn percent_decode_str(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(val) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_transport(kind: Option<&str>) -> Transport {
+    match kind.unwrap_or("tcp").to_ascii_lowercase().as_str() {
+        "ws" | "websocket" => Transport::Ws,
+        "grpc" => Transport::Grpc,
+        "httpupgrade" => Transport::HttpUpgrade,
+        _ => Transport::Tcp,
+    }
+}
+
+fn apply_common_tls_and_transport(node: &mut NodeConfig, q: &HashMap<String, String>) {
+    if let Some(t) = q.get("type").or_else(|| q.get("net")) {
+        node.transport = parse_transport(Some(t));
+    }
+    if let Some(path) = q.get("path").or_else(|| q.get("servicename")) {
+        node.path = path.clone();
+    }
+    if let Some(host) = q.get("host") {
+        node.host = host.clone();
+    }
+    if let Some(sni) = q.get("sni").or_else(|| q.get("servername")) {
+        node.sni = sni.clone();
+    }
+    if let Some(fp) = q.get("fp") {
+        node.fingerprint = fp.clone();
+    }
+    if let Some(alpn) = q.get("alpn") {
+        node.alpn = alpn
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+    if let Some(flow) = q.get("flow") {
+        node.flow = flow.clone();
+    }
+    if let Some(insecure) = q.get("allowinsecure").or_else(|| q.get("insecure")) {
+        node.insecure = insecure == "1" || insecure.eq_ignore_ascii_case("true");
+    }
+    match q.get("security").map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("none") | Some("") => node.tls = TlsMode::None,
+        Some("reality") => {
+            node.tls = TlsMode::Reality;
+            if let Some(pbk) = q.get("pbk") {
+                node.reality_public_key = pbk.clone();
+            }
+            if let Some(sid) = q.get("sid") {
+                node.reality_short_id = sid.clone();
+            }
+        }
+        Some("tls") => node.tls = TlsMode::Tls,
+        _ => {}
+    }
+}
+
+fn parse_vless(link: &str) -> Result<(String, NodeConfig), String> {
+    let url = Url::parse(link).map_err(|e| format!("VLESS URL error: {e}"))?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| "VLESS: отсутствует сервер".to_string())?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url.port().unwrap_or(443);
+    let q = query_map(&url);
+    let mut node = NodeConfig {
+        protocol: Protocol::Vless,
+        server,
+        port,
+        uuid: url.username().to_string(),
+        tls: TlsMode::None,
+        ..Default::default()
+    };
+    apply_common_tls_and_transport(&mut node, &q);
+    Ok((decode_fragment(&url), node))
+}
+
+fn parse_trojan(link: &str) -> Result<(String, NodeConfig), String> {
+    let url = Url::parse(link).map_err(|e| format!("Trojan URL error: {e}"))?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| "Trojan: отсутствует сервер".to_string())?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url.port().unwrap_or(443);
+    let q = query_map(&url);
+    let mut node = NodeConfig {
+        protocol: Protocol::Trojan,
+        server,
+        port,
+        password: url.username().to_string(),
+        tls: TlsMode::Tls,
+        ..Default::default()
+    };
+    apply_common_tls_and_transport(&mut node, &q);
+    Ok((decode_fragment(&url), node))
+}
+
+fn parse_vmess(link: &str) -> Result<(String, NodeConfig), String> {
+    let body = link
+        .strip_prefix("vmess://")
+        .or_else(|| link.strip_prefix("VMESS://"))
+        .ok_or_else(|| "Invalid vmess prefix".to_string())?;
+    let json_str = decode_base64_str(body)?;
+    let v: Value =
+        serde_json::from_str(&json_str).map_err(|e| format!("VMess JSON error: {e}"))?;
+
+    let str_field = |k: &str| {
+        v.get(k)
+            .and_then(|x| x.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let port = v
+        .get("port")
+        .and_then(|x| {
+            x.as_u64()
+                .or_else(|| x.as_str().and_then(|s| s.parse::<u64>().ok()))
+        })
+        .unwrap_or(443) as u16;
+    let tls_str = str_field("tls");
+    let mut node = NodeConfig {
+        protocol: Protocol::Vmess,
+        server: str_field("add"),
+        port,
+        uuid: str_field("id"),
+        transport: parse_transport(v.get("net").and_then(|x| x.as_str())),
+        path: str_field("path"),
+        host: str_field("host"),
+        tls: if tls_str.eq_ignore_ascii_case("tls") {
+            TlsMode::Tls
+        } else {
+            TlsMode::None
+        },
+        sni: str_field("sni"),
+        fingerprint: {
+            let fp = str_field("fp");
+            if fp.is_empty() {
+                "chrome".to_string()
+            } else {
+                fp
+            }
+        },
+        ..Default::default()
+    };
+    if node.server.is_empty() || node.uuid.is_empty() {
+        return Err("VMess: не заполнены add или id".to_string());
+    }
+    if node.sni.is_empty() && !node.host.is_empty() {
+        node.sni = node.host.clone();
+    }
+    Ok((str_field("ps"), node))
+}
+
+fn parse_shadowsocks(link: &str) -> Result<(String, NodeConfig), String> {
+    let rest = &link[5..]; // strip ss://
+    let (main_part, name) = match rest.split_once('#') {
+        Some((m, f)) => (m, percent_decode_str(f)),
+        None => (rest, String::new()),
+    };
+    let main_part = main_part.split('?').next().unwrap_or(main_part);
+
+    let (method, password, server, port) = if let Some((userinfo, hostport)) = main_part.split_once('@')
+    {
+        let decoded = if userinfo.contains(':') {
+            userinfo.to_string()
+        } else {
+            decode_base64_str(userinfo)?
+        };
+        let (m, p) = decoded
+            .split_once(':')
+            .ok_or_else(|| "SS: некорректные method:password".to_string())?;
+        let (h, pt) = split_host_port(hostport)?;
+        (m.to_string(), p.to_string(), h, pt)
+    } else {
+        let decoded = decode_base64_str(main_part)?;
+        let (userinfo, hostport) = decoded
+            .split_once('@')
+            .ok_or_else(|| "SS: отсутствует @".to_string())?;
+        let (m, p) = userinfo
+            .split_once(':')
+            .ok_or_else(|| "SS: некорректные method:password".to_string())?;
+        let (h, pt) = split_host_port(hostport)?;
+        (m.to_string(), p.to_string(), h, pt)
+    };
+
+    let node = NodeConfig {
+        protocol: Protocol::Shadowsocks,
+        server,
+        port,
+        method,
+        password,
+        tls: TlsMode::None,
+        ..Default::default()
+    };
+    Ok((name, node))
+}
+
+fn parse_hysteria2(link: &str) -> Result<(String, NodeConfig), String> {
+    let normalized = if link.to_ascii_lowercase().starts_with("hy2://") {
+        format!("hysteria2://{}", &link[6..])
+    } else {
+        link.to_string()
+    };
+    let url = Url::parse(&normalized).map_err(|e| format!("Hysteria2 URL error: {e}"))?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| "Hysteria2: отсутствует сервер".to_string())?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url.port().unwrap_or(443);
+    let q = query_map(&url);
+    let mut node = NodeConfig {
+        protocol: Protocol::Hysteria2,
+        server,
+        port,
+        password: url.username().to_string(),
+        tls: TlsMode::Tls,
+        ..Default::default()
+    };
+    apply_common_tls_and_transport(&mut node, &q);
+    node.tls = TlsMode::Tls;
+    if let Some(obfs) = q.get("obfs") {
+        node.obfs = obfs.clone();
+    }
+    if let Some(op) = q.get("obfs-password") {
+        node.obfs_password = op.clone();
+    }
+    node.up_mbps = q.get("up").and_then(|v| v.parse().ok());
+    node.down_mbps = q.get("down").and_then(|v| v.parse().ok());
+    Ok((decode_fragment(&url), node))
+}
+
+fn parse_tuic(link: &str) -> Result<(String, NodeConfig), String> {
+    let url = Url::parse(link).map_err(|e| format!("TUIC URL error: {e}"))?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| "TUIC: отсутствует сервер".to_string())?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url.port().unwrap_or(443);
+    let q = query_map(&url);
+    let mut node = NodeConfig {
+        protocol: Protocol::Tuic,
+        server,
+        port,
+        uuid: url.username().to_string(),
+        password: url.password().unwrap_or_default().to_string(),
+        tls: TlsMode::Tls,
+        ..Default::default()
+    };
+    apply_common_tls_and_transport(&mut node, &q);
+    node.tls = TlsMode::Tls;
+    if let Some(cc) = q.get("congestion_control") {
+        node.congestion_control = cc.clone();
+    }
+    Ok((decode_fragment(&url), node))
+}
+
+fn parse_socks(link: &str) -> Result<(String, NodeConfig), String> {
+    let url = Url::parse(link).map_err(|e| format!("SOCKS URL error: {e}"))?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| "SOCKS: отсутствует сервер".to_string())?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url.port().unwrap_or(1080);
+    let node = NodeConfig {
+        protocol: Protocol::Socks,
+        server,
+        port,
+        uuid: url.username().to_string(),
+        password: url.password().unwrap_or_default().to_string(),
+        tls: TlsMode::None,
+        ..Default::default()
+    };
+    Ok((decode_fragment(&url), node))
+}
+
+fn split_host_port(hp: &str) -> Result<(String, u16), String> {
+    let hp = hp.trim().trim_end_matches('/');
+    if let Some(rest) = hp.strip_prefix('[') {
+        let (host, port_part) = rest
+            .split_once("]:")
+            .ok_or_else(|| "Некорректный IPv6 host:port".to_string())?;
+        let port = port_part
+            .parse::<u16>()
+            .map_err(|_| "Некорректный порт".to_string())?;
+        Ok((host.to_string(), port))
+    } else {
+        let (host, port_part) = hp
+            .rsplit_once(':')
+            .ok_or_else(|| "Отсутствует порт".to_string())?;
+        let port = port_part
+            .parse::<u16>()
+            .map_err(|_| "Некорректный порт".to_string())?;
+        Ok((host.to_string(), port))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_vless_reality_link() {
+        let link = "vless://11111111-2222-3333-4444-555555555555@example.com:443?security=reality&sni=yahoo.com&fp=chrome&pbk=pubKey123&sid=ab12&flow=xtls-rprx-vision#Germany%20Node%20%26%20Fast";
+        let prof = parse_share_link(link, None).expect("vless parse");
+        assert_eq!(prof.name, "Germany Node & Fast");
+        let ProfileKind::Structured(node) = prof.kind else {
+            panic!("expected structured");
+        };
+        assert_eq!(node.protocol, Protocol::Vless);
+        assert_eq!(node.server, "example.com");
+        assert_eq!(node.port, 443);
+        assert_eq!(node.tls, TlsMode::Reality);
+        assert_eq!(node.reality_public_key, "pubKey123");
+        assert_eq!(node.reality_short_id, "ab12");
+        assert_eq!(node.flow, "xtls-rprx-vision");
+    }
+
+    #[test]
+    fn parses_base64_subscription_bundle() {
+        let raw_links = "trojan://pass123@t.example.com:443?sni=t.example.com#Trojan1\nhy2://secret@h.example.com:8443?sni=h.example.com&obfs=salamander&obfs-password=op#Hy2";
+        let encoded = STANDARD.encode(raw_links);
+        let res = import_text(&encoded, Some("sub_1")).expect("import base64");
+        assert_eq!(res.profiles.len(), 2);
+        assert_eq!(res.profiles[0].subscription_id.as_deref(), Some("sub_1"));
+        assert_eq!(res.profiles[1].name, "Hy2");
+    }
+
+    #[test]
+    fn parses_vmess_and_shadowsocks() {
+        let vmess_json = r#"{"add":"vm.example.com","port":443,"id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","net":"ws","path":"/ws","host":"cdn.example.com","tls":"tls","ps":"VMessNode"}"#;
+        let vmess = format!("vmess://{}", STANDARD.encode(vmess_json));
+        let ss_user = STANDARD.encode("aes-256-gcm:my-pass");
+        let ss = format!("ss://{ss_user}@ss.example.com:8388#SSNode");
+        let res = import_text(&format!("{vmess}\n{ss}"), None).expect("vmess + ss");
+        assert_eq!(res.profiles.len(), 2);
+        assert_eq!(res.profiles[0].name, "VMessNode");
+        assert_eq!(res.profiles[1].name, "SSNode");
+    }
+
+    #[test]
+    fn parses_xray_json_array_with_group_hy2_ws_and_xhttp_skip() {
+        let json = r#"[
+          {
+            "remarks": "🇦🇹 Вена ⚡",
+            "meta": { "serverDescription": "Австрия" },
+            "outbounds": [
+              {
+                "tag": "rt",
+                "protocol": "vless",
+                "settings": { "vnext": [{ "address": "a.example.com", "port": 8443, "users": [{ "id": "11111111-1111-1111-1111-111111111111", "flow": "xtls-rprx-vision" }] }] },
+                "streamSettings": { "network": "tcp", "security": "reality", "realitySettings": { "serverName": "vandrel.cloud", "publicKey": "pbk1", "shortId": "3f8ad1", "fingerprint": "firefox" } }
+              },
+              {
+                "tag": "hy2",
+                "protocol": "hysteria",
+                "settings": { "address": "at.example.com", "port": 443, "version": 2 },
+                "streamSettings": { "network": "hysteria", "hysteriaSettings": { "version": 2, "auth": "secret-auth" }, "security": "tls", "tlsSettings": { "serverName": "at.example.com", "fingerprint": "firefox", "alpn": ["h3"] } }
+              },
+              { "tag": "direct", "protocol": "freedom" }
+            ]
+          },
+          {
+            "remarks": "🇸🇪 №10 LTE",
+            "outbounds": [
+              {
+                "tag": "proxy",
+                "protocol": "vless",
+                "settings": { "vnext": [{ "address": "185.178.208.140", "port": 443, "users": [{ "id": "11111111-1111-1111-1111-111111111111", "flow": "" }] }] },
+                "streamSettings": {
+                  "network": "ws",
+                  "wsSettings": { "path": "/cart/sync", "host": "uch.pro", "headers": { "X-Whitelist-Header": "hdr1" } },
+                  "security": "tls",
+                  "tlsSettings": { "serverName": "185.178.208.140", "pinnedPeerCertSha256": "abc123" }
+                }
+              }
+            ]
+          },
+          {
+            "remarks": "OnlyXhttp",
+            "outbounds": [
+              {
+                "tag": "proxy",
+                "protocol": "vless",
+                "settings": { "vnext": [{ "address": "x.example.com", "port": 443, "users": [{ "id": "11111111-1111-1111-1111-111111111111" }] }] },
+                "streamSettings": { "network": "xhttp", "security": "reality" }
+              }
+            ]
+          }
+        ]"#;
+        let res = import_text(json, None).expect("xray json array");
+        assert_eq!(res.profiles.len(), 2);
+        assert_eq!(res.skipped, 1);
+        assert_eq!(res.profiles[0].name, "🇦🇹 Вена ⚡ · Австрия");
+        assert!(matches!(res.profiles[0].kind, ProfileKind::Group(ref g) if g.len() == 2));
+        let ProfileKind::Structured(ref n) = res.profiles[1].kind else {
+            panic!("expected structured ws node");
+        };
+        assert_eq!(n.transport, Transport::Ws);
+        assert_eq!(n.headers.get("X-Whitelist-Header").map(String::as_str), Some("hdr1"));
+        assert!(n.insecure);
+    }
+}

@@ -1,0 +1,664 @@
+use crate::config::{
+    AppConfig, DnsPreset, NodeConfig, Profile, ProfileKind, Protocol, ProxyMode, RoutingMode,
+    Settings, TlsMode, Transport, data_dir,
+};
+use serde_json::{Map, Value, json};
+use std::fs;
+use std::io::Read;
+use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+pub fn build_runtime_config(
+    app: &AppConfig,
+    profile: &Profile,
+    clash_port: u16,
+    clash_secret: &str,
+) -> Result<Value, String> {
+    match &profile.kind {
+        ProfileKind::RawJson(raw) => {
+            let mut val: Value =
+                serde_json::from_str(raw).map_err(|e| format!("Ошибка JSON профиля: {e}"))?;
+            if let Some(obj) = val.as_object_mut()
+                && !obj.contains_key("experimental")
+            {
+                obj.insert(
+                    "experimental".to_string(),
+                    json!({
+                        "clash_api": {
+                            "external_controller": format!("127.0.0.1:{clash_port}"),
+                            "secret": clash_secret
+                        }
+                    }),
+                );
+            }
+            Ok(val)
+        }
+        ProfileKind::Structured(node) => Ok(generate_structured_config(
+            &app.settings,
+            std::slice::from_ref(node.as_ref()),
+            clash_port,
+            clash_secret,
+        )),
+        ProfileKind::Group(nodes) => {
+            if nodes.is_empty() {
+                return Err("Пустая группа узлов".to_string());
+            }
+            Ok(generate_structured_config(
+                &app.settings,
+                nodes,
+                clash_port,
+                clash_secret,
+            ))
+        }
+    }
+}
+
+fn generate_structured_config(
+    settings: &Settings,
+    nodes: &[NodeConfig],
+    clash_port: u16,
+    clash_secret: &str,
+) -> Value {
+    let listen = if settings.allow_lan { "0.0.0.0" } else { "127.0.0.1" };
+    let mut inbounds = vec![json!({
+        "type": "mixed",
+        "tag": "mixed-in",
+        "listen": listen,
+        "listen_port": settings.mixed_port
+    })];
+
+    if settings.proxy_mode == ProxyMode::Tun {
+        inbounds.push(json!({
+            "type": "tun",
+            "tag": "tun-in",
+            "address": ["172.19.0.1/30"],
+            "auto_route": true,
+            "strict_route": true,
+            "stack": "system"
+        }));
+    }
+
+    let mut outbounds = Vec::new();
+    if nodes.len() == 1 {
+        outbounds.push(build_proxy_outbound(&nodes[0], "proxy"));
+    } else {
+        let mut tags = Vec::with_capacity(nodes.len());
+        for (i, n) in nodes.iter().enumerate() {
+            let tag = format!("n{i}");
+            outbounds.push(build_proxy_outbound(n, &tag));
+            tags.push(tag);
+        }
+        outbounds.insert(
+            0,
+            json!({
+                "type": "urltest",
+                "tag": "proxy",
+                "outbounds": tags,
+                "url": "http://cp.cloudflare.com/generate_204",
+                "interval": "3m",
+                "tolerance": 80
+            }),
+        );
+    }
+    outbounds.push(json!({ "type": "direct", "tag": "direct" }));
+
+    let local_dns = settings.local_dns.trim();
+    let local_dns_server = if local_dns.is_empty()
+        || local_dns.eq_ignore_ascii_case("local")
+        || local_dns.eq_ignore_ascii_case("system")
+    {
+        json!({
+            "tag": "local-dns",
+            "type": "local"
+        })
+    } else {
+        json!({
+            "tag": "local-dns",
+            "type": "udp",
+            "server": local_dns
+        })
+    };
+
+    let mut dns_servers = vec![local_dns_server];
+
+    let remote_server = match settings.dns_preset {
+        DnsPreset::Cloudflare => Some("1.1.1.1"),
+        DnsPreset::Google => Some("8.8.8.8"),
+        DnsPreset::Quad9 => Some("9.9.9.9"),
+        DnsPreset::Local => None,
+    };
+
+    let has_remote_dns = if let Some(ip) = remote_server {
+        dns_servers.push(json!({
+            "tag": "remote-dns",
+            "type": "https",
+            "server": ip,
+            "detour": "proxy"
+        }));
+        true
+    } else {
+        false
+    };
+
+    let mut dns_rules = Vec::new();
+    let (direct_domains, direct_ips) = split_rules(&settings.direct_rules);
+    let (proxy_domains, proxy_ips) = split_rules(&settings.proxy_rules);
+    let (block_domains, block_ips) = split_rules(&settings.block_rules);
+
+    let dns_final = if !has_remote_dns {
+        "local-dns"
+    } else if settings.routing_mode == RoutingMode::Whitelist {
+        if !proxy_domains.is_empty() {
+            dns_rules.push(json!({
+                "domain_suffix": proxy_domains,
+                "server": "remote-dns"
+            }));
+        }
+        "local-dns"
+    } else {
+        if settings.routing_mode == RoutingMode::SmartSplit && !direct_domains.is_empty() {
+            dns_rules.push(json!({
+                "domain_suffix": direct_domains,
+                "server": "local-dns"
+            }));
+        }
+        "remote-dns"
+    };
+
+    let mut route_rules = vec![
+        json!({ "action": "sniff" }),
+        json!({ "protocol": "dns", "action": "hijack-dns" }),
+        json!({ "ip_is_private": true, "outbound": "direct" }),
+    ];
+
+    if let Some(rule) = make_match_rule(&block_domains, &block_ips) {
+        let mut obj = rule;
+        obj.insert("action".to_string(), json!("reject"));
+        route_rules.push(Value::Object(obj));
+    }
+
+    match settings.routing_mode {
+        RoutingMode::SmartSplit => {
+            if let Some(mut obj) = make_match_rule(&proxy_domains, &proxy_ips) {
+                obj.insert("outbound".to_string(), json!("proxy"));
+                route_rules.push(Value::Object(obj));
+            }
+            if let Some(mut obj) = make_match_rule(&direct_domains, &direct_ips) {
+                obj.insert("outbound".to_string(), json!("direct"));
+                route_rules.push(Value::Object(obj));
+            }
+        }
+        RoutingMode::Global => {}
+        RoutingMode::Whitelist => {
+            if let Some(mut obj) = make_match_rule(&proxy_domains, &proxy_ips) {
+                obj.insert("outbound".to_string(), json!("proxy"));
+                route_rules.push(Value::Object(obj));
+            }
+        }
+    }
+
+    let route_final = match settings.routing_mode {
+        RoutingMode::Whitelist => "direct",
+        RoutingMode::SmartSplit | RoutingMode::Global => "proxy",
+    };
+
+    json!({
+        "log": {
+            "level": "info",
+            "timestamp": true
+        },
+        "dns": {
+            "servers": dns_servers,
+            "rules": dns_rules,
+            "final": dns_final
+        },
+        "inbounds": inbounds,
+        "outbounds": outbounds,
+        "route": {
+            "rules": route_rules,
+            "final": route_final,
+            "auto_detect_interface": true,
+            "default_domain_resolver": "local-dns"
+        },
+        "experimental": {
+            "clash_api": {
+                "external_controller": format!("127.0.0.1:{clash_port}"),
+                "secret": clash_secret
+            }
+        }
+    })
+}
+
+fn split_rules(items: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut domains = Vec::new();
+    let mut ips = Vec::new();
+    for raw in items {
+        let item = raw.trim();
+        if item.is_empty() || item.starts_with('#') {
+            continue;
+        }
+        if item.contains('/') || item.parse::<std::net::IpAddr>().is_ok() {
+            ips.push(item.to_string());
+        } else {
+            domains.push(item.trim_start_matches('.').to_string());
+        }
+    }
+    (domains, ips)
+}
+
+fn make_match_rule(domains: &[String], ips: &[String]) -> Option<Map<String, Value>> {
+    if domains.is_empty() && ips.is_empty() {
+        return None;
+    }
+    let mut obj = Map::new();
+    if !domains.is_empty() {
+        obj.insert("domain_suffix".to_string(), json!(domains));
+    }
+    if !ips.is_empty() {
+        obj.insert("ip_cidr".to_string(), json!(ips));
+    }
+    Some(obj)
+}
+
+fn build_proxy_outbound(node: &NodeConfig, tag: &str) -> Value {
+    let mut map = Map::new();
+    map.insert("tag".to_string(), json!(tag));
+    map.insert("server".to_string(), json!(node.server));
+    map.insert("server_port".to_string(), json!(node.port));
+
+    match node.protocol {
+        Protocol::Vless => {
+            map.insert("type".to_string(), json!("vless"));
+            map.insert("uuid".to_string(), json!(node.uuid));
+            if !node.flow.is_empty() {
+                map.insert("flow".to_string(), json!(node.flow));
+            }
+        }
+        Protocol::Vmess => {
+            map.insert("type".to_string(), json!("vmess"));
+            map.insert("uuid".to_string(), json!(node.uuid));
+            map.insert("security".to_string(), json!("auto"));
+        }
+        Protocol::Trojan => {
+            map.insert("type".to_string(), json!("trojan"));
+            map.insert("password".to_string(), json!(node.password));
+        }
+        Protocol::Shadowsocks => {
+            map.insert("type".to_string(), json!("shadowsocks"));
+            map.insert("method".to_string(), json!(node.method));
+            map.insert("password".to_string(), json!(node.password));
+        }
+        Protocol::Hysteria2 => {
+            map.insert("type".to_string(), json!("hysteria2"));
+            map.insert("password".to_string(), json!(node.password));
+            if let Some(up) = node.up_mbps {
+                map.insert("up_mbps".to_string(), json!(up));
+            }
+            if let Some(down) = node.down_mbps {
+                map.insert("down_mbps".to_string(), json!(down));
+            }
+            if !node.obfs.is_empty() {
+                map.insert(
+                    "obfs".to_string(),
+                    json!({
+                        "type": node.obfs,
+                        "password": node.obfs_password
+                    }),
+                );
+            }
+        }
+        Protocol::Tuic => {
+            map.insert("type".to_string(), json!("tuic"));
+            map.insert("uuid".to_string(), json!(node.uuid));
+            if !node.password.is_empty() {
+                map.insert("password".to_string(), json!(node.password));
+            }
+            if !node.congestion_control.is_empty() {
+                map.insert("congestion_control".to_string(), json!(node.congestion_control));
+            }
+        }
+        Protocol::Socks => {
+            map.insert("type".to_string(), json!("socks"));
+            map.insert("version".to_string(), json!("5"));
+            if !node.uuid.is_empty() {
+                map.insert("username".to_string(), json!(node.uuid));
+            }
+            if !node.password.is_empty() {
+                map.insert("password".to_string(), json!(node.password));
+            }
+        }
+    }
+
+    if let Some(tls) = build_tls_object(node) {
+        map.insert("tls".to_string(), tls);
+    }
+
+    if let Some(transport) = build_transport_object(node) {
+        map.insert("transport".to_string(), transport);
+    }
+
+    Value::Object(map)
+}
+
+fn build_tls_object(node: &NodeConfig) -> Option<Value> {
+    if node.tls == TlsMode::None {
+        return None;
+    }
+    let mut tls = Map::new();
+    tls.insert("enabled".to_string(), json!(true));
+    if !node.sni.is_empty() {
+        tls.insert("server_name".to_string(), json!(node.sni));
+    }
+    if node.insecure {
+        tls.insert("insecure".to_string(), json!(true));
+    }
+    if !node.alpn.is_empty() {
+        tls.insert("alpn".to_string(), json!(node.alpn));
+    }
+    if !node.fingerprint.is_empty() && !matches!(node.protocol, Protocol::Hysteria2 | Protocol::Tuic)
+    {
+        tls.insert(
+            "utls".to_string(),
+            json!({
+                "enabled": true,
+                "fingerprint": node.fingerprint
+            }),
+        );
+    }
+    if node.tls == TlsMode::Reality {
+        tls.insert(
+            "reality".to_string(),
+            json!({
+                "enabled": true,
+                "public_key": node.reality_public_key,
+                "short_id": node.reality_short_id
+            }),
+        );
+    }
+    Some(Value::Object(tls))
+}
+
+fn build_transport_object(node: &NodeConfig) -> Option<Value> {
+    match node.transport {
+        Transport::Tcp => None,
+        Transport::Ws => {
+            let mut tr = Map::new();
+            tr.insert("type".to_string(), json!("ws"));
+            if !node.path.is_empty() {
+                tr.insert("path".to_string(), json!(node.path));
+            }
+            let mut hdrs = Map::new();
+            if !node.host.is_empty() {
+                hdrs.insert("Host".to_string(), json!(node.host));
+            }
+            for (k, v) in &node.headers {
+                if !k.is_empty() {
+                    hdrs.insert(k.clone(), json!(v));
+                }
+            }
+            if !hdrs.is_empty() {
+                tr.insert("headers".to_string(), Value::Object(hdrs));
+            }
+            Some(Value::Object(tr))
+        }
+        Transport::HttpUpgrade => {
+            let mut tr = Map::new();
+            tr.insert("type".to_string(), json!("httpupgrade"));
+            if !node.path.is_empty() {
+                tr.insert("path".to_string(), json!(node.path));
+            }
+            if !node.host.is_empty() {
+                tr.insert("host".to_string(), json!(node.host));
+            }
+            Some(Value::Object(tr))
+        }
+        Transport::Grpc => {
+            let mut tr = Map::new();
+            tr.insert("type".to_string(), json!("grpc"));
+            if !node.path.is_empty() {
+                tr.insert("service_name".to_string(), json!(node.path));
+            }
+            Some(Value::Object(tr))
+        }
+    }
+}
+
+pub fn find_core_binary() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("sing-box.exe"));
+        candidates.push(dir.join("bin").join("sing-box.exe"));
+    }
+    candidates.push(data_dir().join("bin").join("sing-box.exe"));
+
+    for c in candidates {
+        if c.is_file() {
+            return Some(c);
+        }
+    }
+
+    if let Ok(path_env) = std::env::var("PATH") {
+        for p in std::env::split_paths(&path_env) {
+            let candidate = p.join("sing-box.exe");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+pub fn core_version(bin: &Path) -> Option<String> {
+    let mut cmd = Command::new(bin);
+    cmd.arg("version");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .next()
+        .map(|l| l.trim().replace("sing-box version ", ""))
+}
+
+pub fn install_latest_core() -> Result<(PathBuf, String), String> {
+    let agent = ureq::Agent::new_with_config(
+        ureq::config::Config::builder()
+            .timeout_global(Some(Duration::from_secs(60)))
+            .build(),
+    );
+
+    let release_json: String = agent
+        .get("https://api.github.com/repos/SagerNet/sing-box/releases/latest")
+        .header("User-Agent", "SingLite/0.1")
+        .call()
+        .map_err(|e| format!("Не удалось запросить GitHub API: {e}"))?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("Ошибка чтения ответа GitHub: {e}"))?;
+
+    let v: Value = serde_json::from_str(&release_json)
+        .map_err(|e| format!("Ошибка разбора ответа GitHub: {e}"))?;
+
+    let download_url = v
+        .get("assets")
+        .and_then(|a| a.as_array())
+        .and_then(|assets| {
+            assets.iter().find_map(|asset| {
+                let name = asset.get("name")?.as_str()?;
+                if name.ends_with("-windows-amd64.zip") && !name.contains("legacy") {
+                    asset.get("browser_download_url")?.as_str().map(str::to_string)
+                } else {
+                    None
+                }
+            })
+        })
+        .ok_or_else(|| "Подходящий архив sing-box для windows-amd64 не найден".to_string())?;
+
+    let zip_bytes = agent
+        .get(&download_url)
+        .header("User-Agent", "SingLite/0.1")
+        .call()
+        .map_err(|e| format!("Ошибка загрузки sing-box: {e}"))?
+        .body_mut()
+        .with_config()
+        .limit(80 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|e| format!("Ошибка чтения архива sing-box: {e}"))?;
+
+    let cursor = std::io::Cursor::new(zip_bytes);
+    let mut archive =
+        zip::ZipArchive::new(cursor).map_err(|e| format!("Не удалось открыть zip: {e}"))?;
+
+    let bin_dir = data_dir().join("bin");
+    fs::create_dir_all(&bin_dir).map_err(|e| format!("Не удалось создать папку bin: {e}"))?;
+    let target = bin_dir.join("sing-box.exe");
+
+    let mut found = false;
+    for i in 0..archive.len() {
+        let mut file = archive
+            .by_index(i)
+            .map_err(|e| format!("Ошибка чтения zip-записи: {e}"))?;
+        if file
+            .name()
+            .map(|n| n.ends_with("sing-box.exe"))
+            .unwrap_or(false)
+        {
+            let mut buf = Vec::with_capacity(file.size() as usize);
+            file.read_to_end(&mut buf)
+                .map_err(|e| format!("Ошибка распаковки sing-box.exe: {e}"))?;
+            let tmp = bin_dir.join("sing-box.exe.tmp");
+            fs::write(&tmp, &buf).map_err(|e| format!("Ошибка записи sing-box.exe: {e}"))?;
+            fs::rename(&tmp, &target).map_err(|e| format!("Ошибка установки sing-box.exe: {e}"))?;
+            found = true;
+            break;
+        }
+    }
+
+    if !found {
+        return Err("В архиве не найден sing-box.exe".to_string());
+    }
+
+    let ver = core_version(&target).unwrap_or_else(|| "installed".to_string());
+    Ok((target, ver))
+}
+
+pub fn pick_free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .ok()
+        .and_then(|l| l.local_addr().ok())
+        .map(|a| a.port())
+        .unwrap_or(19090)
+}
+
+pub fn tcp_ping(profile: &Profile) -> Option<u32> {
+    let (host, port) = match &profile.kind {
+        ProfileKind::Structured(n) => (n.server.as_str(), n.port),
+        ProfileKind::Group(nodes) => {
+            return nodes.iter().take(3).filter_map(|n| ping_addr(&n.server, n.port)).min();
+        }
+        ProfileKind::RawJson(raw) => {
+            let v: Value = serde_json::from_str(raw).ok()?;
+            let arr = v.get("outbounds")?.as_array()?;
+            let node = arr.iter().find(|o| {
+                let t = o.get("type").and_then(|x| x.as_str()).unwrap_or("");
+                !matches!(t, "direct" | "block" | "dns" | "selector" | "urltest")
+            })?;
+            let h = node.get("server")?.as_str()?.to_string();
+            let p = node.get("server_port")?.as_u64()? as u16;
+            return ping_addr(&h, p);
+        }
+    };
+    ping_addr(host, port)
+}
+
+fn ping_addr(host: &str, port: u16) -> Option<u32> {
+    let addr = (host, port).to_socket_addrs().ok()?.next()?;
+    let start = Instant::now();
+    TcpStream::connect_timeout(&addr, Duration::from_millis(2500)).ok()?;
+    Some(start.elapsed().as_millis().max(1) as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::parse_share_link;
+
+    #[test]
+    fn generates_singbox_1_14_compatible_config() {
+        let mut app = AppConfig::default();
+        app.settings.proxy_mode = ProxyMode::Tun;
+        app.settings.routing_mode = RoutingMode::SmartSplit;
+        app.settings.direct_rules = vec!["ru".to_string(), "192.168.0.0/16".to_string()];
+        app.settings.block_rules = vec!["ads.example.com".to_string()];
+
+        let prof = parse_share_link(
+            "vless://11111111-2222-3333-4444-555555555555@vpn.example.com:443?security=reality&sni=google.com&pbk=abc&sid=01#Test",
+            None,
+        )
+        .unwrap();
+
+        let cfg = build_runtime_config(&app, &prof, 19090, "sec").unwrap();
+        assert_eq!(cfg["inbounds"].as_array().unwrap().len(), 2);
+        assert_eq!(cfg["inbounds"][1]["type"], "tun");
+        assert_eq!(cfg["route"]["final"], "proxy");
+        assert_eq!(cfg["route"]["default_domain_resolver"], "local-dns");
+        assert_eq!(cfg["dns"]["servers"][0]["type"], "local");
+        assert_eq!(cfg["dns"]["servers"][1]["type"], "https");
+        assert_eq!(cfg["dns"]["rules"][0]["domain_suffix"], json!(["ru"]));
+    }
+
+    #[test]
+    fn generates_group_urltest_and_ws_headers() {
+        let app = AppConfig::default();
+        let mut headers = std::collections::HashMap::new();
+        headers.insert("X-Whitelist-Header".to_string(), "val1".to_string());
+        let n1 = NodeConfig {
+            protocol: Protocol::Vless,
+            server: "1.2.3.4".to_string(),
+            port: 443,
+            uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+            transport: Transport::Ws,
+            host: "example.com".to_string(),
+            path: "/ws".to_string(),
+            headers,
+            ..Default::default()
+        };
+
+        let n2 = NodeConfig {
+            protocol: Protocol::Hysteria2,
+            server: "hy.example.com".to_string(),
+            port: 443,
+            password: "pw".to_string(),
+            ..Default::default()
+        };
+
+        let prof = Profile {
+            id: "g1".to_string(),
+            name: "Group".to_string(),
+            subscription_id: None,
+            raw_link: None,
+            kind: ProfileKind::Group(vec![n1, n2]),
+        };
+
+        let cfg = build_runtime_config(&app, &prof, 19090, "sec").unwrap();
+        assert_eq!(cfg["outbounds"][0]["type"], "urltest");
+        assert_eq!(cfg["outbounds"][0]["tag"], "proxy");
+        assert_eq!(cfg["outbounds"][0]["outbounds"], json!(["n0", "n1"]));
+        assert_eq!(
+            cfg["outbounds"][1]["transport"]["headers"]["X-Whitelist-Header"],
+            "val1"
+        );
+        assert_eq!(cfg["outbounds"][2]["type"], "hysteria2");
+        assert!(cfg["outbounds"][2]["tls"]["utls"].is_null());
+    }
+}

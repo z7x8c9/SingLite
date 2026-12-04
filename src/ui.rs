@@ -1,0 +1,1757 @@
+use crate::config::{
+    AppConfig, DnsPreset, NodeConfig, Profile, ProfileKind, Protocol, ProxyMode, RoutingMode,
+    Settings, TlsMode, Transport, data_dir,
+};
+use crate::icon::{
+    PadlockVariant, render_padlock_body_rgba, render_padlock_rgba, render_padlock_shackle_rgba,
+};
+use crate::win::{
+    apply_padlock_window_icon_variant, apply_window_rounding, minimize_window,
+    open_config_file_dialog, toggle_window_maximize,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+slint::include_modules!();
+
+#[derive(Debug, Clone, Deserialize)]
+struct ApiStatus {
+    status: String,
+    error: Option<String>,
+    is_admin: bool,
+    core_installed: bool,
+    core_path: Option<String>,
+    core_version: Option<String>,
+    daemon_ram_mb: f64,
+    core_ram_mb: Option<f64>,
+    traffic: ApiTraffic,
+    config: AppConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+struct ApiTraffic {
+    up_bps: u64,
+    down_bps: u64,
+    up_total: u64,
+    down_total: u64,
+    connections: usize,
+}
+
+struct UiShared {
+    port: String,
+    token: String,
+    pings: Mutex<HashMap<String, Option<u32>>>,
+    last_status: Mutex<Option<ApiStatus>>,
+    emoji_mem: Mutex<HashMap<String, Option<SharedPixelBuffer<Rgba8Pixel>>>>,
+    emoji_fetching: Mutex<HashSet<String>>,
+    dirty_routing: Mutex<bool>,
+    last_lock_variant: Mutex<Option<PadlockVariant>>,
+    last_profiles_sig: Mutex<String>,
+    last_subs_sig: Mutex<String>,
+}
+
+impl UiShared {
+    fn api_get(&self, path: &str) -> Result<String, String> {
+        let url = format!("http://127.0.0.1:{}{path}", self.port);
+        let agent = ureq::Agent::new_with_config(
+            ureq::config::Config::builder()
+                .timeout_global(Some(Duration::from_secs(4)))
+                .build(),
+        );
+        let mut resp = agent
+            .get(&url)
+            .header("X-SingLite-Token", &self.token)
+            .call()
+            .map_err(|e| format!("API error: {e}"))?;
+        resp.body_mut()
+            .read_to_string()
+            .map_err(|e| format!("API read error: {e}"))
+    }
+
+    fn api_post(&self, path: &str, body: &Value) -> Result<Value, String> {
+        let url = format!("http://127.0.0.1:{}{path}", self.port);
+        let agent = ureq::Agent::new_with_config(
+            ureq::config::Config::builder()
+                .timeout_global(Some(Duration::from_secs(120)))
+                .build(),
+        );
+        let body_str = serde_json::to_string(body).unwrap_or_else(|_| "{}".to_string());
+        let mut resp = agent
+            .post(&url)
+            .header("X-SingLite-Token", &self.token)
+            .header("Content-Type", "application/json")
+            .send(&body_str)
+            .map_err(|e| format!("API error: {e}"))?;
+        let text = resp
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| format!("API read error: {e}"))?;
+        let val: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if let Some(err) = val.get("error").and_then(|e| e.as_str()) {
+            return Err(err.to_string());
+        }
+        Ok(val)
+    }
+}
+
+fn rgba_to_image(size: u32, rgba: Vec<u8>) -> Image {
+    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, size, size);
+    Image::from_rgba8(buf)
+}
+
+fn padlock_image(variant: PadlockVariant) -> Image {
+    rgba_to_image(64, render_padlock_rgba(64, variant))
+}
+
+fn emoji_cache_dir() -> PathBuf {
+    data_dir().join("emoji_cache")
+}
+
+fn decode_png_rgba(bytes: &[u8]) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let raw = &buf[..info.buffer_size()];
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => raw.to_vec(),
+        png::ColorType::Rgb => raw
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|c| [c[0], c[1], c[2], 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => raw
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|c| [c[0], c[0], c[0], c[1]])
+            .collect(),
+        png::ColorType::Grayscale => raw.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        _ => return None,
+    };
+    Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+        &rgba,
+        info.width,
+        info.height,
+    ))
+}
+
+fn extract_first_emoji_hex(name: &str) -> (Option<String>, String) {
+    let chars: Vec<char> = name.chars().collect();
+    let mut flag_hex: Option<String> = None;
+    let mut fallback_hex: Option<String> = None;
+    let mut cleaned = String::with_capacity(name.len());
+
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let cp = c as u32;
+        if (0x1F1E6..=0x1F1FF).contains(&cp)
+            && i + 1 < chars.len()
+            && (0x1F1E6..=0x1F1FF).contains(&(chars[i + 1] as u32))
+        {
+            if flag_hex.is_none() {
+                flag_hex = Some(format!("{:x}-{:x}", cp, chars[i + 1] as u32));
+            }
+            i += 2;
+            continue;
+        }
+        if is_emoji_char(cp) {
+            if fallback_hex.is_none() {
+                fallback_hex = Some(format!("{cp:x}"));
+            }
+            i += 1;
+            if i < chars.len() && chars[i] == '\u{fe0f}' {
+                i += 1;
+            }
+            continue;
+        }
+        if cp == 0xFE0F || cp == 0x200D {
+            i += 1;
+            continue;
+        }
+        cleaned.push(c);
+        i += 1;
+    }
+
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    (flag_hex.or(fallback_hex), collapsed)
+}
+
+fn is_emoji_char(cp: u32) -> bool {
+    matches!(
+        cp,
+        0x2600..=0x27BF | 0x1F300..=0x1FAFF
+    )
+}
+
+fn get_or_fetch_twemoji(shared: &Arc<UiShared>, hex: &str, weak: slint::Weak<MainWindow>) -> Option<Image> {
+    if let Some(cached) = shared.emoji_mem.lock().unwrap().get(hex) {
+        return cached.clone().map(Image::from_rgba8);
+    }
+
+    let path = emoji_cache_dir().join(format!("{hex}.png"));
+    if let Ok(bytes) = fs::read(&path)
+        && let Some(pix) = decode_png_rgba(&bytes)
+    {
+        shared
+            .emoji_mem
+            .lock()
+            .unwrap()
+            .insert(hex.to_string(), Some(pix.clone()));
+        return Some(Image::from_rgba8(pix));
+    }
+
+    let should_fetch = {
+        let mut f = shared.emoji_fetching.lock().unwrap();
+        f.insert(hex.to_string())
+    };
+    if should_fetch {
+        let hex_own = hex.to_string();
+        let sh = Arc::clone(shared);
+        std::thread::spawn(move || {
+            let agent = ureq::Agent::new_with_config(
+                ureq::config::Config::builder()
+                    .timeout_global(Some(Duration::from_secs(6)))
+                    .build(),
+            );
+            let urls = [
+                format!("https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/{hex_own}.png"),
+                format!("https://raw.githubusercontent.com/twitter/twemoji/master/assets/72x72/{hex_own}.png"),
+            ];
+            let mut decoded = None;
+            for u in urls {
+                if let Ok(mut resp) = agent.get(&u).call()
+                    && let Ok(bytes) = resp.body_mut().with_config().limit(512 * 1024).read_to_vec()
+                    && let Some(pix) = decode_png_rgba(&bytes)
+                {
+                    let _ = fs::create_dir_all(emoji_cache_dir());
+                    let _ = fs::write(emoji_cache_dir().join(format!("{hex_own}.png")), &bytes);
+                    decoded = Some(pix);
+                    break;
+                }
+            }
+            sh.emoji_mem.lock().unwrap().insert(hex_own, decoded);
+            let sh2 = Arc::clone(&sh);
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade()
+                    && let Some(st) = sh2.last_status.lock().unwrap().clone()
+                {
+                    apply_status_to_ui(&ui, &sh2, &st);
+                }
+            });
+        });
+    }
+    None
+}
+
+fn country_en(ru: &'static str) -> &'static str {
+    match ru {
+        "Австрия" => "Austria",
+        "Германия" => "Germany",
+        "Нидерланды" => "Netherlands",
+        "Польша" => "Poland",
+        "США" => "USA",
+        "Россия" => "Russia",
+        "Швеция" => "Sweden",
+        "Литва" => "Lithuania",
+        "Латвия" => "Latvia",
+        "Эстония" => "Estonia",
+        "Финляндия" => "Finland",
+        "Великобритания" => "UK",
+        "Франция" => "France",
+        "Швейцария" => "Switzerland",
+        "Турция" => "Turkey",
+        "Япония" => "Japan",
+        "Сингапур" => "Singapore",
+        "Канада" => "Canada",
+        "Казахстан" => "Kazakhstan",
+        "Украина" => "Ukraine",
+        "Италия" => "Italy",
+        "Испания" => "Spain",
+        "Европа" => "Europe",
+        "Другие" => "Other",
+        _ => "Other",
+    }
+}
+
+fn extract_country(name: &str) -> &'static str {
+    let chars: Vec<char> = name.chars().collect();
+    for w in chars.windows(2) {
+        let a = w[0] as u32;
+        let b = w[1] as u32;
+        if (0x1F1E6..=0x1F1FF).contains(&a) && (0x1F1E6..=0x1F1FF).contains(&b) {
+            let c1 = char::from_u32(a - 0x1F1E6 + 65).unwrap_or(' ');
+            let c2 = char::from_u32(b - 0x1F1E6 + 65).unwrap_or(' ');
+            return match (c1, c2) {
+                ('A', 'T') => "Австрия",
+                ('D', 'E') => "Германия",
+                ('N', 'L') => "Нидерланды",
+                ('P', 'L') => "Польша",
+                ('U', 'S') => "США",
+                ('R', 'U') => "Россия",
+                ('S', 'E') => "Швеция",
+                ('L', 'T') => "Литва",
+                ('L', 'V') => "Латвия",
+                ('E', 'E') => "Эстония",
+                ('F', 'I') => "Финляндия",
+                ('G', 'B') | ('U', 'K') => "Великобритания",
+                ('F', 'R') => "Франция",
+                ('C', 'H') => "Швейцария",
+                ('T', 'R') => "Турция",
+                ('J', 'P') => "Япония",
+                ('S', 'G') => "Сингапур",
+                ('C', 'A') => "Канада",
+                ('K', 'Z') => "Казахстан",
+                ('U', 'A') => "Украина",
+                ('I', 'T') => "Италия",
+                ('E', 'S') => "Испания",
+                ('E', 'U') => "Европа",
+                _ => "Другие",
+            };
+        }
+    }
+    let low = name.to_lowercase();
+    let rules: &[(&[&str], &str)] = &[
+        (&["австри", "вена", "austria"], "Австрия"),
+        (&["герман", "франкфурт", "germany"], "Германия"),
+        (&["нидерланд", "амстердам", "netherlands"], "Нидерланды"),
+        (&["польш", "варшав", "poland"], "Польша"),
+        (&["сша", "нью-йорк", "usa"], "США"),
+        (&["росс", "москв", "russia"], "Россия"),
+        (&["швец", "sweden"], "Швеция"),
+        (&["литв", "lithuania"], "Литва"),
+        (&["финлянд", "finland"], "Финляндия"),
+        (&["великобрит", "лондон"], "Великобритания"),
+        (&["франц", "париж", "france"], "Франция"),
+        (&["турц", "turkey"], "Турция"),
+        (&["европ", "автоматическ"], "Европа"),
+    ];
+    for (keys, label) in rules {
+        if keys.iter().any(|k| low.contains(k)) {
+            return label;
+        }
+    }
+    "Прочее"
+}
+
+fn extract_country_lang(name: &str, en: bool) -> &'static str {
+    let ru = extract_country(name);
+    if en { country_en(ru) } else { ru }
+}
+
+fn describe_profile_lang(p: &Profile, en: bool) -> String {
+    match &p.kind {
+        ProfileKind::RawJson(_) => "Raw JSON".to_string(),
+        ProfileKind::Group(nodes) => {
+            if let Some(f) = nodes.first() {
+                if en {
+                    format!("Group ({} nodes) · {}:{}", nodes.len(), f.server, f.port)
+                } else {
+                    format!("Группа ({} узлов) · {}:{}", nodes.len(), f.server, f.port)
+                }
+            } else if en {
+                format!("Group ({})", nodes.len())
+            } else {
+                format!("Группа ({})", nodes.len())
+            }
+        }
+        ProfileKind::Structured(n) => {
+            let proto = match n.protocol {
+                Protocol::Vless => "VLESS",
+                Protocol::Vmess => "VMess",
+                Protocol::Trojan => "Trojan",
+                Protocol::Shadowsocks => "SS",
+                Protocol::Hysteria2 => "Hy2",
+                Protocol::Tuic => "TUIC",
+                Protocol::Socks => "SOCKS",
+            };
+            let tls = match n.tls {
+                TlsMode::Reality => "+Reality",
+                TlsMode::Tls => "+TLS",
+                TlsMode::None => "",
+            };
+            format!("{proto}{tls} · {}:{}", n.server, n.port)
+        }
+    }
+}
+
+fn fmt_rate(bps: u64) -> String {
+    if bps == 0 {
+        "0 KB/s".to_string()
+    } else if bps < 1024 * 1024 {
+        format!("{:.1} KB/s", bps as f64 / 1024.0)
+    } else {
+        format!("{:.2} MB/s", bps as f64 / (1024.0 * 1024.0))
+    }
+}
+
+fn fmt_bytes(b: u64) -> String {
+    if b == 0 {
+        "0 MB".to_string()
+    } else if b < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", b as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.2} GB", b as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+thread_local! {
+    static TOAST_TIMER: RefCell<Option<Timer>> = const { RefCell::new(None) };
+}
+
+fn show_toast(ui: &MainWindow, msg: &str) {
+    ui.set_toast_text(msg.into());
+    let weak = ui.as_weak();
+    let t = Timer::default();
+    t.start(TimerMode::SingleShot, Duration::from_millis(2600), move || {
+        if let Some(u) = weak.upgrade() {
+            u.set_toast_text("".into());
+        }
+    });
+    TOAST_TIMER.with(|slot| *slot.borrow_mut() = Some(t));
+}
+
+fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
+    let weak = ui.as_weak();
+    let conn_code = match st.status.as_str() {
+        "connected" => 2,
+        "connecting" => 1,
+        _ => 0,
+    };
+    let lock_variant = match conn_code {
+        2 => PadlockVariant::Closed,
+        1 => PadlockVariant::Connecting,
+        _ if st.error.is_some() => PadlockVariant::Failed,
+        _ => PadlockVariant::Open,
+    };
+
+    let en = st.config.settings.lang == "en";
+    ui.set_en_lang(en);
+    ui.set_conn_status(conn_code);
+    {
+        let mut last_v = shared.last_lock_variant.lock().unwrap();
+        if *last_v != Some(lock_variant) {
+            *last_v = Some(lock_variant);
+            ui.set_brand_icon(padlock_image(lock_variant));
+            apply_padlock_window_icon_variant("SingLite — VPN клиент", lock_variant);
+        }
+    }
+    ui.set_core_installed(st.core_installed);
+    let ver_s = st
+        .core_version
+        .as_deref()
+        .unwrap_or(if en { "missing" } else { "нет ядра" });
+    let core_ram_s = st
+        .core_ram_mb
+        .map(|m| format!("{m:.1} MB"))
+        .unwrap_or_else(|| "—".to_string());
+    ui.set_sys_info_line(
+        if en {
+            format!(
+                "sing-box {ver_s} · Daemon: {:.1} MB · Core: {core_ram_s}",
+                st.daemon_ram_mb
+            )
+        } else {
+            format!(
+                "sing-box {ver_s} · Фон: {:.1} MB · Ядро: {core_ram_s}",
+                st.daemon_ram_mb
+            )
+        }
+        .into(),
+    );
+    ui.set_core_path_info(
+        st.core_path
+            .as_deref()
+            .map(|p| {
+                if en {
+                    format!("Path: {p}")
+                } else {
+                    format!("Путь: {p}")
+                }
+            })
+            .unwrap_or_else(|| {
+                if en {
+                    "sing-box.exe core is not installed".to_string()
+                } else {
+                    "Ядро sing-box.exe не установлено".to_string()
+                }
+            })
+            .into(),
+    );
+    ui.set_show_tun_admin(
+        st.config.settings.proxy_mode == ProxyMode::Tun && !st.is_admin,
+    );
+    ui.set_error_text(st.error.as_deref().unwrap_or("").into());
+
+    ui.set_is_tun(st.config.settings.proxy_mode == ProxyMode::Tun);
+    ui.set_routing_mode(match st.config.settings.routing_mode {
+        RoutingMode::SmartSplit => 0,
+        RoutingMode::Global => 1,
+        RoutingMode::Whitelist => 2,
+    });
+    let sort_idx = match st.config.settings.sort_mode.as_str() {
+        "country" => 1,
+        "ping" => 2,
+        _ => 0,
+    };
+    ui.set_sort_mode(sort_idx);
+    ui.set_dark_mode(st.config.settings.theme == "dark");
+
+    ui.set_stat_down(fmt_rate(st.traffic.down_bps).into());
+    ui.set_stat_up(fmt_rate(st.traffic.up_bps).into());
+    ui.set_stat_total(
+        format!(
+            "{} / {}",
+            fmt_bytes(st.traffic.down_total),
+            fmt_bytes(st.traffic.up_total)
+        )
+        .into(),
+    );
+    ui.set_stat_conns(st.traffic.connections.to_string().into());
+
+    if let Some(active) = st.config.active_profile() {
+        let (hex_opt, clean_name) = extract_first_emoji_hex(&active.name);
+        ui.set_active_profile_name(
+            if clean_name.is_empty() {
+                active.name.clone()
+            } else {
+                clean_name
+            }
+            .into(),
+        );
+        ui.set_active_profile_desc(describe_profile_lang(active, en).into());
+        if let Some(hex) = hex_opt
+            && let Some(img) = get_or_fetch_twemoji(shared, &hex, weak.clone())
+        {
+            ui.set_active_has_flag(true);
+            ui.set_active_flag_icon(img);
+        } else {
+            ui.set_active_has_flag(false);
+        }
+    } else {
+        ui.set_active_profile_name(
+            if en {
+                "No profile selected"
+            } else {
+                "Профиль не выбран"
+            }
+            .into(),
+        );
+        ui.set_active_profile_desc("".into());
+        ui.set_active_has_flag(false);
+    }
+
+    let pings = shared.pings.lock().unwrap().clone();
+    let mut profs = st.config.profiles.clone();
+    if sort_idx == 1 {
+        profs.sort_by(|a, b| {
+            let ca = extract_country(&a.name);
+            let cb = extract_country(&b.name);
+            match (ca == "Прочее", cb == "Прочее") {
+                (true, false) => std::cmp::Ordering::Greater,
+                (false, true) => std::cmp::Ordering::Less,
+                _ => ca.cmp(cb).then_with(|| a.name.cmp(&b.name)),
+            }
+        });
+    } else if sort_idx == 2 {
+        let rank = |p: &Profile| -> u32 {
+            match pings.get(&p.id) {
+                Some(Some(ms)) => *ms,
+                None => 100_000,
+                Some(None) => 200_000,
+            }
+        };
+        profs.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.name.cmp(&b.name)));
+    }
+
+    let prof_sig: String = profs
+        .iter()
+        .map(|p| {
+            let (hex_opt, _) = extract_first_emoji_hex(&p.name);
+            let flag_ready = hex_opt
+                .as_deref()
+                .and_then(|h| shared.emoji_mem.lock().unwrap().get(h).cloned())
+                .flatten()
+                .is_some();
+            let ping_s = match pings.get(&p.id) {
+                Some(Some(ms)) => ms.to_string(),
+                Some(None) => "x".to_string(),
+                None => String::new(),
+            };
+            format!("{}:{}:{ping_s}:{flag_ready}", p.id, p.name)
+        })
+        .collect::<Vec<_>>()
+        .join("|")
+        + &format!(
+            "#act={:?}#sort={sort_idx}#en={en}",
+            st.config.active_profile_id
+        );
+
+    let need_profiles = {
+        let mut prev = shared.last_profiles_sig.lock().unwrap();
+        if *prev == prof_sig {
+            false
+        } else {
+            *prev = prof_sig;
+            true
+        }
+    };
+    if need_profiles {
+        let rows: Vec<ProfileItem> = profs
+            .iter()
+            .map(|p| {
+                let (hex_opt, clean_title) = extract_first_emoji_hex(&p.name);
+                let flag_img = hex_opt
+                    .as_deref()
+                    .and_then(|h| get_or_fetch_twemoji(shared, h, weak.clone()));
+                let (ping_text, ping_state) = match pings.get(&p.id) {
+                    Some(Some(ms)) => (format!("{ms} ms"), 1),
+                    Some(None) => ("timeout".to_string(), 2),
+                    None => (String::new(), 0),
+                };
+                ProfileItem {
+                    id: p.id.clone().into(),
+                    title: if clean_title.is_empty() {
+                        p.name.clone()
+                    } else {
+                        clean_title
+                    }
+                    .into(),
+                    subtitle: describe_profile_lang(p, en).into(),
+                    country: extract_country_lang(&p.name, en).into(),
+                    ping_text: ping_text.into(),
+                    ping_state,
+                    selected: st.config.active_profile_id.as_deref() == Some(p.id.as_str()),
+                    has_flag: flag_img.is_some(),
+                    flag_icon: flag_img.unwrap_or_default(),
+                }
+            })
+            .collect();
+        ui.set_profiles(ModelRc::new(VecModel::from(rows)));
+    }
+
+    let sub_sig: String = st
+        .config
+        .subscriptions
+        .iter()
+        .map(|s| format!("{}:{}:{}", s.id, s.name, s.url))
+        .collect::<Vec<_>>()
+        .join("|");
+    let need_subs = {
+        let mut prev = shared.last_subs_sig.lock().unwrap();
+        if *prev == sub_sig {
+            false
+        } else {
+            *prev = sub_sig;
+            true
+        }
+    };
+    if need_subs {
+        let subs: Vec<SubItem> = st
+            .config
+            .subscriptions
+            .iter()
+            .map(|s| SubItem {
+                id: s.id.clone().into(),
+                name: s.name.clone().into(),
+                url: s.url.clone().into(),
+            })
+            .collect();
+        ui.set_subscriptions(ModelRc::new(VecModel::from(subs)));
+    }
+
+    if !*shared.dirty_routing.lock().unwrap() {
+        let s = &st.config.settings;
+        ui.set_direct_rules(s.direct_rules.join("\n").into());
+        ui.set_proxy_rules(s.proxy_rules.join("\n").into());
+        ui.set_block_rules(s.block_rules.join("\n").into());
+        ui.set_mixed_port(s.mixed_port.to_string().into());
+        ui.set_local_dns(s.local_dns.clone().into());
+        ui.set_dns_preset(match s.dns_preset {
+            DnsPreset::Cloudflare => 0,
+            DnsPreset::Google => 1,
+            DnsPreset::Quad9 => 2,
+            DnsPreset::Local => 3,
+        });
+        ui.set_allow_lan(s.allow_lan);
+        ui.set_autostart(s.autostart);
+        ui.set_auto_connect(s.auto_connect);
+        ui.set_start_minimized(s.start_minimized);
+    }
+}
+
+fn collect_settings_from_ui(ui: &MainWindow, base: &Settings) -> Settings {
+    let parse_lines = |s: slint::SharedString| -> Vec<String> {
+        s.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let mut next = base.clone();
+    next.routing_mode = match ui.get_routing_mode() {
+        1 => RoutingMode::Global,
+        2 => RoutingMode::Whitelist,
+        _ => RoutingMode::SmartSplit,
+    };
+    next.direct_rules = parse_lines(ui.get_direct_rules());
+    next.proxy_rules = parse_lines(ui.get_proxy_rules());
+    next.block_rules = parse_lines(ui.get_block_rules());
+    next.mixed_port = ui.get_mixed_port().trim().parse::<u16>().unwrap_or(2080);
+    next.dns_preset = match ui.get_dns_preset() {
+        1 => DnsPreset::Google,
+        2 => DnsPreset::Quad9,
+        3 => DnsPreset::Local,
+        _ => DnsPreset::Cloudflare,
+    };
+    let ld = ui.get_local_dns().trim().to_string();
+    next.local_dns = if ld.is_empty() { "local".to_string() } else { ld };
+    next.allow_lan = ui.get_allow_lan();
+    next.autostart = ui.get_autostart();
+    next.auto_connect = ui.get_auto_connect();
+    next.start_minimized = ui.get_start_minimized();
+    next.theme = if ui.get_dark_mode() {
+        "dark".to_string()
+    } else {
+        "light".to_string()
+    };
+    next.sort_mode = match ui.get_sort_mode() {
+        1 => "country".to_string(),
+        2 => "ping".to_string(),
+        _ => "default".to_string(),
+    };
+    next.lang = if ui.get_en_lang() {
+        "en".to_string()
+    } else {
+        "ru".to_string()
+    };
+    next
+}
+
+fn refresh_async(shared: &Arc<UiShared>, weak: slint::Weak<MainWindow>, fetch_logs: bool) {
+    let sh = Arc::clone(shared);
+    std::thread::spawn(move || {
+        let status_res = sh
+            .api_get("/api/status")
+            .and_then(|s| serde_json::from_str::<ApiStatus>(&s).map_err(|e| e.to_string()));
+        let logs_res = if fetch_logs {
+            sh.api_get("/api/logs").ok().and_then(|s| {
+                serde_json::from_str::<Value>(&s)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("lines").and_then(|a| a.as_array()).map(|arr| {
+                            arr.iter()
+                                .filter_map(|x| x.as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
+                    })
+            })
+        } else {
+            None
+        };
+
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                if let Ok(st) = status_res {
+                    *sh.last_status.lock().unwrap() = Some(st.clone());
+                    apply_status_to_ui(&ui, &sh, &st);
+                }
+                if let Some(txt) = logs_res {
+                    ui.set_logs_text(txt.into());
+                }
+            }
+        });
+    });
+}
+
+pub fn run_ui_window() -> Result<(), String> {
+    let port = std::env::var("SINGLITE_PORT")
+        .map_err(|_| "SINGLITE_PORT не задан".to_string())?;
+    let token = std::env::var("SINGLITE_TOKEN")
+        .map_err(|_| "SINGLITE_TOKEN не задан".to_string())?;
+
+    let cfg = AppConfig::load();
+    let ui = MainWindow::new().map_err(|e| format!("Slint init error: {e}"))?;
+    ui.set_dark_mode(cfg.settings.theme == "dark");
+    ui.set_en_lang(cfg.settings.lang == "en");
+    ui.set_tab_enter(1.0);
+    ui.set_app_version(env!("CARGO_PKG_VERSION").into());
+    ui.set_brand_icon(padlock_image(PadlockVariant::Open));
+    ui.set_lock_body_icon(rgba_to_image(128, render_padlock_body_rgba(128)));
+    ui.set_lock_shackle_open_icon(rgba_to_image(128, render_padlock_shackle_rgba(128, true)));
+    ui.set_lock_shackle_closed_icon(rgba_to_image(128, render_padlock_shackle_rgba(128, false)));
+
+    let shared = Arc::new(UiShared {
+        port,
+        token,
+        pings: Mutex::new(HashMap::new()),
+        last_status: Mutex::new(None),
+        emoji_mem: Mutex::new(HashMap::new()),
+        emoji_fetching: Mutex::new(HashSet::new()),
+        dirty_routing: Mutex::new(false),
+        last_lock_variant: Mutex::new(None),
+        last_profiles_sig: Mutex::new(String::new()),
+        last_subs_sig: Mutex::new(String::new()),
+    });
+
+    // Tab switch with Telegram-style slide+fade enter animation
+    {
+        let weak = ui.as_weak();
+        ui.on_switch_tab(move |idx| {
+            if let Some(u) = weak.upgrade() {
+                if u.get_active_tab() == idx {
+                    return;
+                }
+                u.set_tab_enter(0.0);
+                u.set_active_tab(idx);
+                let w2 = weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u2) = w2.upgrade() {
+                        u2.set_tab_enter(1.0);
+                    }
+                });
+            }
+        });
+    }
+
+    // Toggle connect (optimistic connecting animation on frame 0)
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_toggle_connect(move || {
+            let is_disc = sh
+                .last_status
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|s| s.status == "disconnected")
+                .unwrap_or(true);
+            if is_disc && let Some(u) = weak.upgrade() {
+                u.set_conn_status(1);
+                u.set_error_text("".into());
+            }
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            std::thread::spawn(move || {
+                let path = if is_disc { "/api/connect" } else { "/api/disconnect" };
+                let res = sh2.api_post(path, &json!({}));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = w2.upgrade() {
+                        if let Err(e) = res {
+                            show_toast(&u, &e);
+                        }
+                        refresh_async(&sh2, w2, false);
+                    }
+                });
+            });
+        });
+    }
+
+    // Set proxy mode
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_set_proxy_mode(move |tun| {
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            std::thread::spawn(move || {
+                let mode = if tun { "tun" } else { "system_proxy" };
+                let res = sh2.api_post("/api/mode", &json!({"proxy_mode": mode}));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = w2.upgrade() {
+                        if let Err(e) = res {
+                            show_toast(&u, &e);
+                        }
+                        refresh_async(&sh2, w2, false);
+                    }
+                });
+            });
+        });
+    }
+
+    // Save settings helper
+    {
+        let sh = Arc::clone(&shared);
+        ui.on_mark_routing_dirty(move || {
+            *sh.dirty_routing.lock().unwrap() = true;
+        });
+    }
+    let save_settings_impl = {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        move |silent: bool| {
+            let Some(u) = weak.upgrade() else { return };
+            let next = {
+                let mut guard = sh.last_status.lock().unwrap();
+                let base = guard
+                    .as_ref()
+                    .map(|s| s.config.settings.clone())
+                    .unwrap_or_default();
+                let next = collect_settings_from_ui(&u, &base);
+                if let Some(st) = guard.as_mut() {
+                    st.config.settings = next.clone();
+                }
+                next
+            };
+            *sh.dirty_routing.lock().unwrap() = false;
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            std::thread::spawn(move || {
+                let body = serde_json::to_value(&next).unwrap_or(Value::Null);
+                let res = sh2.api_post("/api/config/settings", &body);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u2) = w2.upgrade() {
+                        match res {
+                            Ok(_) if !silent => show_toast(&u2, "Настройки сохранены"),
+                            Err(e) => show_toast(&u2, &e),
+                            _ => {}
+                        }
+                        refresh_async(&sh2, w2, false);
+                    }
+                });
+            });
+        }
+    };
+
+    {
+        let f = save_settings_impl.clone();
+        ui.on_save_settings(f);
+    }
+    {
+        let f = save_settings_impl.clone();
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_set_routing_mode(move |m| {
+            if let Some(u) = weak.upgrade() {
+                u.set_routing_mode(m);
+                if let Some(st) = sh.last_status.lock().unwrap().as_mut() {
+                    st.config.settings.routing_mode = match m {
+                        1 => RoutingMode::Global,
+                        2 => RoutingMode::Whitelist,
+                        _ => RoutingMode::SmartSplit,
+                    };
+                }
+            }
+            f(true);
+        });
+    }
+    {
+        let f = save_settings_impl.clone();
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_set_sort_mode(move |m| {
+            if let Some(u) = weak.upgrade() {
+                u.set_sort_mode(m);
+                let mode_str = match m {
+                    1 => "country",
+                    2 => "ping",
+                    _ => "default",
+                };
+                let snapshot = {
+                    let mut guard = sh.last_status.lock().unwrap();
+                    if let Some(st) = guard.as_mut() {
+                        st.config.settings.sort_mode = mode_str.to_string();
+                    }
+                    guard.clone()
+                };
+                if let Some(st) = snapshot {
+                    apply_status_to_ui(&u, &sh, &st);
+                }
+            }
+            f(true);
+        });
+    }
+    {
+        let f = save_settings_impl.clone();
+        let sh = Arc::clone(&shared);
+        ui.on_set_theme(move |dark| {
+            if let Some(st) = sh.last_status.lock().unwrap().as_mut() {
+                st.config.settings.theme = if dark { "dark" } else { "light" }.to_string();
+            }
+            f(true);
+        });
+    }
+    {
+        let f = save_settings_impl.clone();
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_set_lang(move |en| {
+            if let Some(u) = weak.upgrade() {
+                u.set_en_lang(en);
+                let snapshot = {
+                    let mut guard = sh.last_status.lock().unwrap();
+                    if let Some(st) = guard.as_mut() {
+                        st.config.settings.lang = if en { "en" } else { "ru" }.to_string();
+                    }
+                    guard.clone()
+                };
+                if let Some(st) = snapshot {
+                    apply_status_to_ui(&u, &sh, &st);
+                }
+            }
+            f(true);
+        });
+    }
+
+    // Autostart toggle
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_toggle_autostart(move |enabled| {
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            std::thread::spawn(move || {
+                let res = sh2.api_post("/api/autostart", &json!({"autostart": enabled}));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = w2.upgrade() {
+                        match res {
+                            Ok(_) => show_toast(
+                                &u,
+                                if enabled {
+                                    "Запуск с системой включён"
+                                } else {
+                                    "Запуск с системой выключен"
+                                },
+                            ),
+                            Err(e) => show_toast(&u, &e),
+                        }
+                        refresh_async(&sh2, w2, false);
+                    }
+                });
+            });
+        });
+    }
+
+    // Profile select / delete / ping
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_select_profile(move |id| {
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            let id_s = id.to_string();
+            std::thread::spawn(move || {
+                let res = sh2.api_post("/api/profiles/select", &json!({"id": id_s}));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = w2.upgrade() {
+                        if let Err(e) = res {
+                            show_toast(&u, &e);
+                        }
+                        refresh_async(&sh2, w2, false);
+                    }
+                });
+            });
+        });
+    }
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_delete_profile(move |id| {
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            let id_s = id.to_string();
+            std::thread::spawn(move || {
+                let _ = sh2.api_post("/api/profiles/delete", &json!({"id": id_s}));
+                let _ = slint::invoke_from_event_loop(move || {
+                    refresh_async(&sh2, w2, false);
+                });
+            });
+        });
+    }
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_ping_profile(move |id| {
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            let id_s = id.to_string();
+            std::thread::spawn(move || {
+                if let Ok(val) = sh2.api_post("/api/profiles/ping", &json!({"id": id_s}))
+                    && let Some(obj) = val.get("results").and_then(|x| x.as_object())
+                {
+                    let mut pings = sh2.pings.lock().unwrap();
+                    for (k, v) in obj {
+                        pings.insert(k.clone(), v.as_u64().map(|n| n as u32));
+                    }
+                }
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = w2.upgrade()
+                        && let Some(st) = sh2.last_status.lock().unwrap().clone()
+                    {
+                        apply_status_to_ui(&u, &sh2, &st);
+                    }
+                });
+            });
+        });
+    }
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_ping_all(move || {
+            if let Some(u) = weak.upgrade() {
+                show_toast(&u, "Проверка пинга…");
+            }
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            std::thread::spawn(move || {
+                if let Ok(val) = sh2.api_post("/api/profiles/ping", &json!({}))
+                    && let Some(obj) = val.get("results").and_then(|x| x.as_object())
+                {
+                    let mut pings = sh2.pings.lock().unwrap();
+                    for (k, v) in obj {
+                        pings.insert(k.clone(), v.as_u64().map(|n| n as u32));
+                    }
+                }
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = w2.upgrade()
+                        && let Some(st) = sh2.last_status.lock().unwrap().clone()
+                    {
+                        apply_status_to_ui(&u, &sh2, &st);
+                    }
+                });
+            });
+        });
+    }
+
+    // Import profiles (text + file)
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_import_profiles(move |txt| {
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            let text = txt.to_string();
+            std::thread::spawn(move || {
+                let res = sh2.api_post("/api/profiles/import", &json!({"text": text}));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = w2.upgrade() {
+                        match res {
+                            Ok(val) => {
+                                u.set_import_text("".into());
+                                let added = val.get("added").and_then(|x| x.as_u64()).unwrap_or(0);
+                                let skip = val.get("skipped").and_then(|x| x.as_u64()).unwrap_or(0);
+                                let msg = if skip > 0 {
+                                    format!("Импортировано: {added} (пропущено {skip} с xhttp)")
+                                } else {
+                                    format!("Импортировано профилей: {added}")
+                                };
+                                show_toast(&u, &msg);
+                                refresh_async(&sh2, w2, false);
+                            }
+                            Err(e) => show_toast(&u, &e),
+                        }
+                    }
+                });
+            });
+        });
+    }
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_import_from_file(move || {
+            let Some(path) = open_config_file_dialog() else {
+                return;
+            };
+            let Ok(text) = fs::read_to_string(&path) else {
+                if let Some(u) = weak.upgrade() {
+                    show_toast(&u, "Не удалось прочитать файл");
+                }
+                return;
+            };
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            std::thread::spawn(move || {
+                let res = sh2.api_post("/api/profiles/import", &json!({"text": text}));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = w2.upgrade() {
+                        match res {
+                            Ok(val) => {
+                                let added = val.get("added").and_then(|x| x.as_u64()).unwrap_or(0);
+                                let skip = val.get("skipped").and_then(|x| x.as_u64()).unwrap_or(0);
+                                let msg = if skip > 0 {
+                                    format!("Из файла: {added} (пропущено {skip} с xhttp)")
+                                } else {
+                                    format!("Импортировано из файла: {added}")
+                                };
+                                show_toast(&u, &msg);
+                                refresh_async(&sh2, w2, false);
+                            }
+                            Err(e) => show_toast(&u, &e),
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    // Subscriptions
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_add_subscription(move |name, url| {
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            let (n, u_str) = (name.to_string(), url.to_string());
+            std::thread::spawn(move || {
+                let res = sh2.api_post("/api/subscriptions/add", &json!({"name": n, "url": u_str}));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = w2.upgrade() {
+                        match res {
+                            Ok(val) => {
+                                u.set_sub_name("".into());
+                                u.set_sub_url("".into());
+                                let added = val.get("added").and_then(|x| x.as_u64()).unwrap_or(0);
+                                show_toast(&u, &format!("Подписка добавлена ({added})"));
+                                refresh_async(&sh2, w2, false);
+                            }
+                            Err(e) => show_toast(&u, &e),
+                        }
+                    }
+                });
+            });
+        });
+    }
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_update_subscription(move |id| {
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            let id_s = id.to_string();
+            std::thread::spawn(move || {
+                let res = sh2.api_post("/api/subscriptions/update", &json!({"id": id_s}));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = w2.upgrade() {
+                        match res {
+                            Ok(val) => {
+                                let cnt = val.get("count").and_then(|x| x.as_u64()).unwrap_or(0);
+                                show_toast(&u, &format!("Обновлено серверов: {cnt}"));
+                                refresh_async(&sh2, w2, false);
+                            }
+                            Err(e) => show_toast(&u, &e),
+                        }
+                    }
+                });
+            });
+        });
+    }
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_delete_subscription(move |id| {
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            let id_s = id.to_string();
+            std::thread::spawn(move || {
+                let _ = sh2.api_post("/api/subscriptions/delete", &json!({"id": id_s}));
+                let _ = slint::invoke_from_event_loop(move || refresh_async(&sh2, w2, false));
+            });
+        });
+    }
+
+    // Core install / elevate / JSON preview
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_install_core(move || {
+            if let Some(u) = weak.upgrade() {
+                show_toast(&u, "Загрузка sing-box с GitHub…");
+            }
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            std::thread::spawn(move || {
+                let res = sh2.api_post("/api/core/install", &json!({}));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = w2.upgrade() {
+                        match res {
+                            Ok(v) => {
+                                let ver = v.get("version").and_then(|x| x.as_str()).unwrap_or("ok");
+                                show_toast(&u, &format!("Ядро sing-box {ver} установлено"));
+                                refresh_async(&sh2, w2, false);
+                            }
+                            Err(e) => show_toast(&u, &e),
+                        }
+                    }
+                });
+            });
+        });
+    }
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_update_app(move || {
+            if let Some(u) = weak.upgrade() {
+                let en = u.get_en_lang();
+                show_toast(
+                    &u,
+                    if en {
+                        "Checking SingLite updates…"
+                    } else {
+                        "Проверка обновлений SingLite…"
+                    },
+                );
+            }
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            std::thread::spawn(move || {
+                let res = sh2.api_post("/api/app/update", &json!({}));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = w2.upgrade() {
+                        let en = u.get_en_lang();
+                        match res {
+                            Ok(v) if v.get("updated").and_then(|x| x.as_bool()).unwrap_or(false) => {
+                                let ver = v.get("version").and_then(|x| x.as_str()).unwrap_or("");
+                                show_toast(
+                                    &u,
+                                    &if en {
+                                        format!("Updated to v{ver}, restarting…")
+                                    } else {
+                                        format!("Обновлено до v{ver}, перезапуск…")
+                                    },
+                                );
+                                std::thread::spawn(|| {
+                                    std::thread::sleep(Duration::from_millis(250));
+                                    std::process::exit(0);
+                                });
+                            }
+                            Ok(v) => {
+                                let cur = v.get("current").and_then(|x| x.as_str()).unwrap_or(env!("CARGO_PKG_VERSION"));
+                                show_toast(
+                                    &u,
+                                    &if en {
+                                        format!("Already on latest version v{cur}")
+                                    } else {
+                                        format!("Установлена последняя версия v{cur}")
+                                    },
+                                );
+                            }
+                            Err(e) => show_toast(&u, &e),
+                        }
+                    }
+                });
+            });
+        });
+    }
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_elevate_app(move || {
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = sh2.api_post("/api/elevate", &json!({})) {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(u) = w2.upgrade() {
+                            show_toast(&u, &e);
+                        }
+                    });
+                } else {
+                    std::process::exit(0);
+                }
+            });
+        });
+    }
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_preview_runtime_json(move || {
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            std::thread::spawn(move || {
+                let res = sh2.api_post("/api/core/preview", &json!({}));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = w2.upgrade() {
+                        match res {
+                            Ok(v) => {
+                                let txt = v.get("json").and_then(|x| x.as_str()).unwrap_or("");
+                                u.set_preview_json(txt.into());
+                                u.set_show_json_modal(true);
+                            }
+                            Err(e) => show_toast(&u, &e),
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    // Edit profile modal
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_open_edit_modal(move |id| {
+            let Some(u) = weak.upgrade() else { return };
+            let id_s = id.to_string();
+            let prof = if id_s.is_empty() {
+                None
+            } else {
+                sh.last_status
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(|st| st.config.profiles.iter().find(|p| p.id == id_s).cloned())
+            };
+
+            if let Some(p) = prof {
+                u.set_edit_id(p.id.into());
+                u.set_edit_name(p.name.into());
+                match p.kind {
+                    ProfileKind::RawJson(raw) => {
+                        u.set_edit_kind(1);
+                        u.set_edit_raw_json(raw.into());
+                    }
+                    ProfileKind::Group(nodes) => {
+                        u.set_edit_kind(2);
+                        u.set_edit_raw_json(
+                            serde_json::to_string_pretty(&nodes).unwrap_or_default().into(),
+                        );
+                    }
+                    ProfileKind::Structured(n) => {
+                        u.set_edit_kind(0);
+                        u.set_edit_proto(match n.protocol {
+                            Protocol::Vless => 0,
+                            Protocol::Vmess => 1,
+                            Protocol::Trojan => 2,
+                            Protocol::Shadowsocks => 3,
+                            Protocol::Hysteria2 => 4,
+                            Protocol::Tuic => 5,
+                            Protocol::Socks => 6,
+                        });
+                        u.set_edit_server(n.server.into());
+                        u.set_edit_port(n.port.to_string().into());
+                        u.set_edit_uuid(n.uuid.into());
+                        u.set_edit_password(n.password.into());
+                        u.set_edit_flow_or_method(
+                            if n.protocol == Protocol::Shadowsocks {
+                                n.method
+                            } else {
+                                n.flow
+                            }
+                            .into(),
+                        );
+                        u.set_edit_transport(match n.transport {
+                            Transport::Tcp => 0,
+                            Transport::Ws => 1,
+                            Transport::Grpc => 2,
+                            Transport::HttpUpgrade => 3,
+                        });
+                        u.set_edit_tls(match n.tls {
+                            TlsMode::None => 0,
+                            TlsMode::Tls => 1,
+                            TlsMode::Reality => 2,
+                        });
+                        u.set_edit_sni(n.sni.into());
+                        u.set_edit_path(n.path.into());
+                        u.set_edit_fp(n.fingerprint.into());
+                        u.set_edit_pbk(n.reality_public_key.into());
+                        u.set_edit_sid(n.reality_short_id.into());
+                        u.set_edit_insecure(n.insecure);
+                    }
+                }
+            } else {
+                u.set_edit_id("".into());
+                u.set_edit_name("".into());
+                u.set_edit_kind(0);
+                u.set_edit_proto(0);
+                u.set_edit_server("".into());
+                u.set_edit_port("443".into());
+                u.set_edit_uuid("".into());
+                u.set_edit_password("".into());
+                u.set_edit_flow_or_method("".into());
+                u.set_edit_transport(0);
+                u.set_edit_tls(1);
+                u.set_edit_sni("".into());
+                u.set_edit_path("".into());
+                u.set_edit_fp("chrome".into());
+                u.set_edit_pbk("".into());
+                u.set_edit_sid("".into());
+                u.set_edit_insecure(false);
+                u.set_edit_raw_json("".into());
+            }
+            u.set_show_edit_modal(true);
+        });
+    }
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_save_edit_modal(move || {
+            let Some(u) = weak.upgrade() else { return };
+            let id = u.get_edit_id().to_string();
+            let name_raw = u.get_edit_name().trim().to_string();
+            let name = if name_raw.is_empty() {
+                "Новый сервер".to_string()
+            } else {
+                name_raw
+            };
+            let kind = match u.get_edit_kind() {
+                1 => ProfileKind::RawJson(u.get_edit_raw_json().to_string()),
+                2 => match serde_json::from_str::<Vec<NodeConfig>>(u.get_edit_raw_json().as_str()) {
+                    Ok(nodes) => ProfileKind::Group(nodes),
+                    Err(e) => {
+                        show_toast(&u, &format!("Ошибка JSON узлов: {e}"));
+                        return;
+                    }
+                },
+                _ => {
+                    let proto = match u.get_edit_proto() {
+                        1 => Protocol::Vmess,
+                        2 => Protocol::Trojan,
+                        3 => Protocol::Shadowsocks,
+                        4 => Protocol::Hysteria2,
+                        5 => Protocol::Tuic,
+                        6 => Protocol::Socks,
+                        _ => Protocol::Vless,
+                    };
+                    let fm = u.get_edit_flow_or_method().trim().to_string();
+                    let node = NodeConfig {
+                        protocol: proto.clone(),
+                        server: u.get_edit_server().trim().to_string(),
+                        port: u.get_edit_port().trim().parse::<u16>().unwrap_or(443),
+                        uuid: u.get_edit_uuid().trim().to_string(),
+                        password: u.get_edit_password().trim().to_string(),
+                        method: if proto == Protocol::Shadowsocks { fm.clone() } else { String::new() },
+                        flow: if proto == Protocol::Vless { fm } else { String::new() },
+                        transport: match u.get_edit_transport() {
+                            1 => Transport::Ws,
+                            2 => Transport::Grpc,
+                            3 => Transport::HttpUpgrade,
+                            _ => Transport::Tcp,
+                        },
+                        path: u.get_edit_path().trim().to_string(),
+                        tls: match u.get_edit_tls() {
+                            0 => TlsMode::None,
+                            2 => TlsMode::Reality,
+                            _ => TlsMode::Tls,
+                        },
+                        sni: u.get_edit_sni().trim().to_string(),
+                        fingerprint: u.get_edit_fp().trim().to_string(),
+                        reality_public_key: u.get_edit_pbk().trim().to_string(),
+                        reality_short_id: u.get_edit_sid().trim().to_string(),
+                        insecure: u.get_edit_insecure(),
+                        ..Default::default()
+                    };
+                    ProfileKind::Structured(Box::new(node))
+                }
+            };
+            let prof = Profile {
+                id,
+                name,
+                subscription_id: None,
+                raw_link: None,
+                kind,
+            };
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            std::thread::spawn(move || {
+                let res = sh2.api_post("/api/profiles/save", &serde_json::to_value(prof).unwrap());
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u2) = w2.upgrade() {
+                        match res {
+                            Ok(_) => {
+                                u2.set_show_edit_modal(false);
+                                show_toast(&u2, "Профиль сохранён");
+                                refresh_async(&sh2, w2, false);
+                            }
+                            Err(e) => show_toast(&u2, &e),
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    // Logs, hide, quit
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_clear_logs(move || {
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            std::thread::spawn(move || {
+                let _ = sh2.api_post("/api/logs/clear", &json!({}));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = w2.upgrade() {
+                        u.set_logs_text("".into());
+                    }
+                });
+            });
+        });
+    }
+    let flush_dirty_sync = |u: &MainWindow, sh: &Arc<UiShared>| {
+        if *sh.dirty_routing.lock().unwrap() {
+            let base = sh
+                .last_status
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|s| s.config.settings.clone())
+                .unwrap_or_default();
+            let next = collect_settings_from_ui(u, &base);
+            *sh.dirty_routing.lock().unwrap() = false;
+            let body = serde_json::to_value(&next).unwrap_or(Value::Null);
+            let _ = sh.api_post("/api/config/settings", &body);
+        }
+    };
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_hide_to_tray(move || {
+            if let Some(u) = weak.upgrade() {
+                flush_dirty_sync(&u, &sh);
+                let _ = u.hide();
+            }
+            let _ = slint::quit_event_loop();
+        });
+    }
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_quit_app(move || {
+            if let Some(u) = weak.upgrade() {
+                flush_dirty_sync(&u, &sh);
+                let _ = u.hide();
+            }
+            let _ = sh.api_post("/api/quit", &json!({}));
+            let _ = slint::quit_event_loop();
+        });
+    }
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.window().on_close_requested(move || {
+            if let Some(u) = weak.upgrade() {
+                flush_dirty_sync(&u, &sh);
+            }
+            let _ = slint::quit_event_loop();
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+
+    // Periodic refresh timer
+    let poll_timer = Timer::default();
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        poll_timer.start(TimerMode::Repeated, Duration::from_millis(1200), move || {
+            if let Some(u) = weak.upgrade() {
+                let want_logs = u.get_active_tab() == 4;
+                refresh_async(&sh, weak.clone(), want_logs);
+            }
+        });
+    }
+
+    {
+        let weak = ui.as_weak();
+        ui.on_drag_delta(move |dx, dy| {
+            if let Some(u) = weak.upgrade()
+                && !u.get_is_maximized()
+            {
+                let scale = u.window().scale_factor();
+                let pos = u.window().position();
+                u.window().set_position(slint::PhysicalPosition::new(
+                    pos.x + (dx * scale).round() as i32,
+                    pos.y + (dy * scale).round() as i32,
+                ));
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_resize_edge(move |edge, dx, dy| {
+            if let Some(u) = weak.upgrade()
+                && !u.get_is_maximized()
+            {
+                let w = u.window();
+                let scale = w.scale_factor();
+                let dpx = (dx * scale).round() as i32;
+                let dpy = (dy * scale).round() as i32;
+                if dpx == 0 && dpy == 0 {
+                    return;
+                }
+                let pos = w.position();
+                let size = w.size();
+                let min_w = (760.0 * scale).round() as i32;
+                let min_h = (520.0 * scale).round() as i32;
+                let mut x = pos.x;
+                let mut y = pos.y;
+                let mut width = size.width as i32;
+                let mut height = size.height as i32;
+                match edge {
+                    0 | 4 | 6 => {
+                        let new_w = (width - dpx).max(min_w);
+                        x += width - new_w;
+                        width = new_w;
+                    }
+                    1 | 5 | 7 => width = (width + dpx).max(min_w),
+                    _ => {}
+                }
+                match edge {
+                    2 | 4 | 5 => {
+                        let new_h = (height - dpy).max(min_h);
+                        y += height - new_h;
+                        height = new_h;
+                    }
+                    3 | 6 | 7 => height = (height + dpy).max(min_h),
+                    _ => {}
+                }
+                w.set_position(slint::PhysicalPosition::new(x, y));
+                w.set_size(slint::PhysicalSize::new(width as u32, height as u32));
+            }
+        });
+    }
+    ui.on_minimize_window(move || {
+        minimize_window("SingLite — VPN клиент");
+    });
+    {
+        let weak = ui.as_weak();
+        ui.on_toggle_maximize(move || {
+            let max = toggle_window_maximize("SingLite — VPN клиент");
+            if let Some(u) = weak.upgrade() {
+                u.set_is_maximized(max);
+            }
+        });
+    }
+
+    refresh_async(&shared, ui.as_weak(), false);
+    ui.show().map_err(|e| format!("Slint show error: {e}"))?;
+    apply_padlock_window_icon_variant("SingLite — VPN клиент", PadlockVariant::Open);
+    apply_window_rounding("SingLite — VPN клиент");
+    let init_icon_timer = Timer::default();
+    init_icon_timer.start(TimerMode::SingleShot, Duration::from_millis(80), move || {
+        apply_padlock_window_icon_variant("SingLite — VPN клиент", PadlockVariant::Open);
+        apply_window_rounding("SingLite — VPN клиент");
+    });
+    slint::run_event_loop().map_err(|e| format!("Slint event loop error: {e}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{extract_country, extract_country_lang, extract_first_emoji_hex};
+
+    #[test]
+    fn extracts_twemoji_flag_hex_and_cleans_name() {
+        let (hex, clean) = extract_first_emoji_hex("🇩🇪 Germany Fast 1");
+        assert_eq!(hex.as_deref(), Some("1f1e9-1f1ea"));
+        assert_eq!(clean, "Germany Fast 1");
+    }
+
+    #[test]
+    fn extracts_country_from_flag_or_text() {
+        assert_eq!(extract_country("🇳🇱 Amsterdam #2"), "Нидерланды");
+        assert_eq!(extract_country("Germany Fast 1"), "Германия");
+        assert_eq!(extract_country("Custom Node"), "Прочее");
+        assert_eq!(extract_country_lang("🇳🇱 Amsterdam #2", true), "Netherlands");
+    }
+}

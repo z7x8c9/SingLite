@@ -1,0 +1,2139 @@
+import "./fonts/Onest.ttf";
+import "./fonts/JetBrainsMono.ttf";
+
+export struct ProfileItem {
+    id: string,
+    title: string,
+    subtitle: string,
+    country: string,
+    ping_text: string,
+    ping_state: int, // 0 = none, 1 = ok, 2 = bad
+    selected: bool,
+    has_flag: bool,
+    flag_icon: image,
+}
+
+export struct SubItem {
+    id: string,
+    name: string,
+    url: string,
+}
+
+global Theme {
+    in-out property <bool> dark: false;
+
+    out property <string> mono: "JetBrains Mono";
+
+    out property <color> bg: dark ? #08080c : #eef0f6;
+    out property <color> surface: dark ? #15151ae2 : #ffffffdc;
+    out property <color> surface-solid: dark ? #17171c : #ffffff;
+    out property <color> surface-sub: dark ? #222229d4 : #ebedf4d8;
+    out property <color> sidebar: dark ? #101015ea : #f8f9fce8;
+    out property <color> control: dark ? #222229d8 : #e3e5eed8;
+    out property <color> row-hover: dark ? #2c2c35e0 : #e8eaf3eb;
+    out property <color> border: dark ? #2e2e38 : #d6d9e5;
+    out property <brush> glass-rim: dark
+        ? @linear-gradient(155deg, #ffffff36 0%, #ffffff12 42%, #ffffff06 100%)
+        : @linear-gradient(155deg, #fffffffa 0%, #d8dceae0 55%, #c9cedfb0 100%);
+    out property <color> glass-sheen: dark ? #ffffff18 : #ffffffcc;
+    out property <color> glass-shadow: dark ? #00000050 : #141c3416;
+
+    out property <color> ink: dark ? #f5f5f7 : #16161a;
+    out property <color> slate: dark ? #a4a4b0 : #52525e;
+    out property <color> steel: dark ? #767684 : #6e707d;
+
+    // Warm Yellow / Gold Liquid Glass accent
+    out property <color> accent: dark ? #ffd014 : #ffbe00;
+    out property <color> accent-top: dark ? #ffe45e : #ffd43b;
+    out property <brush> accent-glass: dark
+        ? @linear-gradient(180deg, #ffe359 0%, #ffc800 100%)
+        : @linear-gradient(180deg, #ffd43b 0%, #ffba00 100%);
+    out property <color> accent-hover: dark ? #ffe252 : #f2b200;
+    out property <color> accent-ink: #16161a;
+    out property <color> accent-soft: dark ? #312708d8 : #fff6d4e6;
+    out property <color> accent-ring: dark ? #d8a60094 : #e5a800a8;
+
+    out property <color> green-ink: dark ? #32d74b : #157f35;
+    out property <color> green-soft: dark ? #12311cd8 : #e4f7ebde;
+    out property <color> orange: dark ? #ff9f0a : #b45309;
+    out property <color> warn-bg: dark ? #281d0ad8 : #fff7e8e6;
+    out property <color> warn-border: dark ? #664716 : #f0cd92;
+    out property <color> red: dark ? #ff453a : #e53935;
+    out property <color> red-ink: dark ? #ff6961 : #c62828;
+    out property <color> red-soft: dark ? #341717d8 : #fdeaeae6;
+    out property <color> switch-off: dark ? #3a3a44 : #cfd2de;
+}
+
+global Tr {
+    in-out property <bool> en: false;
+
+    out property <string> nav-overview: en ? "Overview" : "Обзор";
+    out property <string> nav-profiles: en ? "Profiles" : "Профили";
+    out property <string> nav-routing: en ? "Routing" : "Маршруты";
+    out property <string> nav-settings: en ? "Settings" : "Настройки";
+    out property <string> nav-logs: en ? "Logs" : "Логи";
+    out property <string> theme-light: en ? "Light" : "Светлая";
+    out property <string> theme-dark: en ? "Dark" : "Тёмная";
+    out property <string> quit-app: en ? "Quit SingLite" : "Выйти полностью";
+
+    out property <string> hdr-overview: en ? "Connection" : "Подключение";
+    out property <string> hdr-profiles: en ? "Profiles & Subscriptions" : "Профили и подписки";
+    out property <string> hdr-routing: en ? "Routing" : "Маршрутизация";
+    out property <string> hdr-settings: en ? "Settings" : "Настройки";
+    out property <string> hdr-logs: en ? "Core Logs" : "Логи ядра";
+
+    out property <string> st-connected: en ? "Connected" : "Подключён";
+    out property <string> st-connecting: en ? "Connecting…" : "Подключение…";
+    out property <string> st-disconnected: en ? "Disconnected" : "Отключён";
+    out property <string> btn-connect: en ? "Connect" : "Подключить";
+    out property <string> btn-disconnect: en ? "Disconnect" : "Отключить";
+
+    out property <string> lbl-mode: en ? "Mode" : "Режим";
+    out property <string> lbl-route: en ? "Route" : "Маршрут";
+    out property <string> route-smart: en ? "Smart" : "Умный";
+    out property <string> route-all: en ? "Global" : "Весь";
+    out property <string> route-list: en ? "Whitelist" : "Список";
+
+    out property <string> stat-down: en ? "Download" : "Загрузка";
+    out property <string> stat-up: en ? "Upload" : "Отдача";
+    out property <string> stat-traffic: en ? "Traffic" : "Трафик";
+    out property <string> stat-conns: en ? "Connections" : "Соединения";
+
+    out property <string> servers: en ? "Servers" : "Серверы";
+    out property <string> sort-default: en ? "Default" : "Обычный";
+    out property <string> sort-country: en ? "Country" : "Страна";
+    out property <string> sort-ping: en ? "Ping" : "Пинг";
+    out property <string> btn-ping: en ? "Ping" : "Пинг";
+    out property <string> btn-ping-all: en ? "Ping all" : "Пинг всех";
+    out property <string> btn-all: en ? "All" : "Все";
+    out property <string> empty-profiles: en ? "No profiles yet. Open Profiles tab and paste a link or JSON." : "Нет профилей. Перейдите во вкладку «Профили» и вставьте ссылку или JSON.";
+
+    out property <string> btn-new-manual: en ? "+ Create manual" : "+ Создать вручную";
+    out property <string> quick-import: en ? "Quick import (links, base64 or Xray / sing-box JSON)" : "Быстрый импорт (ссылки, base64 или JSON Xray / sing-box)";
+    out property <string> import-ph: en ? "vless://... or JSON array" : "vless://... или JSON массив";
+    out property <string> btn-import: en ? "Import" : "Импортировать";
+    out property <string> btn-from-file: en ? "Load .json file" : "Загрузить .json файл";
+    out property <string> subs: en ? "Subscriptions" : "Подписки";
+    out property <string> sub-name-ph: en ? "Name" : "Название";
+    out property <string> btn-add: en ? "Add" : "Добавить";
+    out property <string> btn-update: en ? "Update" : "Обновить";
+    out property <string> btn-edit: en ? "Edit" : "Изменить";
+    out property <string> btn-delete: en ? "Delete" : "Удалить";
+    out property <string> all-servers: en ? "All servers" : "Все серверы";
+
+    out property <string> route-mode-title: en ? "Routing mode" : "Режим маршрутов";
+    out property <string> route-smart-long: en ? "Smart split" : "Умное разделение";
+    out property <string> route-all-long: en ? "All traffic" : "Весь трафик";
+    out property <string> route-list-long: en ? "Whitelist only" : "Только список";
+    out property <string> route-hint: en ? "Local network (LAN) always bypasses VPN. One domain or IP/CIDR per line." : "Локальная сеть (LAN) всегда идёт напрямую. По одному домену или IP/CIDR на строку.";
+    out property <string> rules-direct: en ? "Direct" : "Напрямую (Direct)";
+    out property <string> rules-proxy: en ? "Proxy (VPN)" : "Через VPN (Proxy)";
+    out property <string> rules-block: en ? "Block" : "Блокировать (Block)";
+    out property <string> btn-save-apply: en ? "Save & apply" : "Сохранить и применить";
+
+    out property <string> mixed-port: en ? "Mixed port" : "Mixed-порт";
+    out property <string> dns-label: en ? "DNS (via VPN)" : "DNS (через VPN)";
+    out property <string> dns-system: en ? "System" : "Системный";
+    out property <string> allow-lan: en ? "Allow LAN connections" : "Разрешить подключения из LAN";
+    out property <string> allow-lan-sub: en ? "Listen on 0.0.0.0 instead of 127.0.0.1" : "Слушать 0.0.0.0 вместо 127.0.0.1";
+    out property <string> autostart: en ? "Launch with Windows" : "Запускать с системой";
+    out property <string> autostart-sub: en ? "Start in system tray on sign-in" : "Автозапуск в трее при входе в Windows";
+    out property <string> auto-connect: en ? "Auto-connect on start" : "Автоподключение при запуске";
+    out property <string> auto-connect-sub: en ? "Connect to last active server automatically" : "Подключаться к последнему выбранному серверу";
+    out property <string> start-min: en ? "Start minimized to tray" : "Запускать свёрнутым в трей";
+    out property <string> start-min-sub: en ? "Keep UI unloaded (~15 MB background RAM)" : "Минимальное потребление RAM в фоне";
+    out property <string> core-telemetry: en ? "Core & telemetry" : "Ядро и телеметрия";
+    out property <string> btn-update-core: en ? "Update sing-box" : "Обновить sing-box";
+    out property <string> btn-update-app: en ? "Update SingLite" : "Обновить SingLite";
+    out property <string> btn-show-json: en ? "Show runtime JSON" : "Показать итоговый JSON";
+
+    out property <string> auto-scroll: en ? "Auto-scroll" : "Автопрокрутка";
+    out property <string> btn-clear: en ? "Clear" : "Очистить";
+    out property <string> logs-ph: en ? "sing-box logs will appear after connecting…" : "Логи sing-box появятся после подключения…";
+
+    out property <string> core-missing: en ? "sing-box.exe core not found. Download release from GitHub?" : "Ядро sing-box.exe не найдено. Скачать релиз с GitHub?";
+    out property <string> btn-install: en ? "Install" : "Установить";
+    out property <string> tun-admin: en ? "TUN mode requires Administrator privileges." : "Режим TUN требует прав администратора.";
+    out property <string> btn-admin: en ? "Restart as Admin" : "Запустить от Админа";
+    out property <string> btn-close: en ? "Close" : "Закрыть";
+    out property <string> btn-cancel: en ? "Cancel" : "Отмена";
+    out property <string> btn-save: en ? "Save" : "Сохранить";
+    out property <string> runtime-json-title: en ? "Generated sing-box config" : "Итоговый конфиг sing-box";
+    out property <string> new-profile: en ? "New profile" : "Новый профиль";
+    out property <string> edit-profile: en ? "Edit profile" : "Редактировать профиль";
+
+    // InfoBadge tooltips
+    out property <string> tip-port: en ? "Local SOCKS5 + HTTP proxy port used in System Proxy mode and by local apps." : "Локальный порт SOCKS5 + HTTP прокси, используемый в режиме System Proxy и локальными приложениями.";
+    out property <string> tip-dns: en ? "Encrypted DoH DNS server used to resolve domains routed through VPN without leaks." : "Шифрованный DoH DNS-сервер для разрешения доменов внутри VPN без утечек DNS.";
+    out property <string> tip-lan: en ? "Allows phones, consoles, or other devices on your Wi-Fi / LAN to use this PC as a proxy." : "Разрешает устройствам в вашей локальной сети (телефон, консоль) подключаться к прокси этого ПК.";
+    out property <string> tip-autostart: en ? "Registers SingLite in Windows CurrentVersion\\Run so the tray daemon starts silently after login." : "Добавляет SingLite в автозагрузку Windows, чтобы фоновый демон запускался в трее при входе в систему.";
+    out property <string> tip-autoconnect: en ? "Automatically connects to the last selected server right when SingLite starts." : "Сразу подключается к последнему выбранному серверу при запуске SingLite.";
+    out property <string> tip-minimized: en ? "Launches only the lightweight tray daemon on startup without opening the GUI window." : "При запуске открывает только фоновый значок в трее без окна (экономит память на интерфейс).";
+    out property <string> tip-core: en ? "Shows installed sing-box core version, daemon/core RAM usage, and full runtime JSON preview." : "Версия ядра sing-box, текущее потребление RAM фоном/ядром и предпросмотр итоговой JSON-конфигурации.";
+    out property <string> tip-route: en ? "Smart: foreign sites via VPN (.ru and LAN stay direct). Global: all traffic via VPN (changes IP everywhere). Whitelist: only domains in Proxy rules." : "Умный: зарубежные сайты через VPN (.ru и LAN — напрямую). Весь: вообще весь трафик через VPN (меняет IP везде, даже на 2ip.ru). Список: только адреса из списка «Через VPN».";
+    out property <string> warn-whitelist-empty: en ? "Whitelist has no VPN rules — traffic will bypass VPN" : "В режиме «Список» нет правил «Через VPN» — IP не изменится";
+    out property <string> btn-fix-smart: en ? "Switch to Smart" : "Включить «Умный»";
+}
+
+component CustomScrollView inherits Rectangle {
+    in property <length> content-h: 0px;
+    in property <int> scroll-key: 0;
+    out property <length> visible-w: fl.width;
+    out property <length> visible-h: fl.height;
+
+    changed scroll-key => { fl.content-y = 0px; }
+
+    clip: true;
+
+    fl := Flickable {
+        width: parent.width;
+        height: parent.height;
+        content-width: parent.width;
+        content-height: max(root.content-h, parent.height);
+
+        @children
+    }
+
+    if fl.content-height > fl.height : Rectangle {
+        x: parent.width - 10px;
+        y: 6px;
+        width: 8px;
+        height: parent.height - 12px;
+
+        property <length> track-h: self.height;
+        property <length> max-scroll: max(1px, fl.content-height - fl.height);
+        property <length> thumb-h: max(36px, track-h * (fl.height / fl.content-height));
+        property <length> thumb-y: clamp((-fl.content-y / max-scroll) * (track-h - thumb-h), 0px, track-h - thumb-h);
+
+        Rectangle {
+            x: bar_ta.has-hover || bar_ta.pressed ? 1px : 3px;
+            y: parent.thumb-y;
+            width: bar_ta.has-hover || bar_ta.pressed ? 6px : 4px;
+            height: parent.thumb-h;
+            border-radius: self.width / 2;
+            background: bar_ta.pressed ? Theme.accent : (bar_ta.has-hover ? Theme.slate : Theme.steel);
+            opacity: bar_ta.pressed ? 0.95 : (bar_ta.has-hover ? 0.85 : 0.42);
+
+            animate width { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate x { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate opacity { duration: 150ms; }
+        }
+
+        bar_ta := TouchArea {
+            property <length> drag-start-y: 0px;
+            property <length> start-vp-y: 0px;
+            mouse-cursor: pointer;
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                    self.drag-start-y = self.mouse-y;
+                    if self.mouse-y < parent.thumb-y || self.mouse-y > parent.thumb-y + parent.thumb-h {
+                        fl.content-y = -clamp((self.mouse-y - parent.thumb-h / 2) / max(1px, parent.track-h - parent.thumb-h), 0, 1) * parent.max-scroll;
+                    }
+                    self.start-vp-y = fl.content-y;
+                }
+            }
+            moved => {
+                if self.pressed {
+                    fl.content-y = clamp(
+                        self.start-vp-y - ((self.mouse-y - self.drag-start-y) / max(1px, parent.track-h - parent.thumb-h)) * parent.max-scroll,
+                        -parent.max-scroll,
+                        0px
+                    );
+                }
+            }
+        }
+    }
+}
+
+component PillButton inherits Rectangle {
+    in property <string> label;
+    in property <int> kind: 0; // 0 = neutral glass, 1 = liquid gold primary, 2 = danger
+    in property <bool> enabled: true;
+    in property <length> px: 14px;
+    in property <length> py: 7px;
+    in property <length> min-h: 0px;
+    in property <length> font-sz: 12.5px;
+    callback clicked();
+
+    height: max(min-h, py * 2 + font-sz + 4px);
+    min-width: txt.preferred-width + px * 2;
+    border-radius: self.height / 2;
+    background: !enabled ? Theme.control
+        : kind == 1 ? (ta.has-hover ? Theme.accent-hover : Theme.accent)
+        : kind == 2 ? (ta.has-hover ? #ff3b3038 : Theme.red-soft)
+        : (ta.has-hover ? Theme.row-hover : Theme.surface-sub);
+    border-width: kind == 1 ? 1px : (kind == 0 ? 1px : 1px);
+    border-color: kind == 1 ? #ffffff55 : (kind == 2 ? #ff453a44 : Theme.glass-rim);
+    drop-shadow-color: kind == 1 ? #ffbe0030 : transparent;
+    drop-shadow-blur: kind == 1 ? (ta.has-hover ? 14px : 8px) : 0px;
+    drop-shadow-offset-y: kind == 1 ? 2px : 0px;
+    opacity: enabled ? (ta.pressed ? 0.84 : 1.0) : 0.45;
+
+    animate opacity { duration: 120ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    animate drop-shadow-blur { duration: 160ms; }
+
+    txt := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        font-size: root.font-sz;
+        font-weight: kind == 1 ? 600 : 500;
+        color: kind == 1 ? Theme.accent-ink : kind == 2 ? Theme.red-ink : Theme.ink;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Equal-width sliding Liquid Glass segmented track (2, 3, or 4 options)
+component SegSlide2 inherits Rectangle {
+    in property <string> opt0;
+    in property <string> opt1;
+    in property <int> active: 0;
+    callback selected(int);
+
+    property <length> pad: 3px;
+    property <length> base-slot: max(t0.preferred-width, t1.preferred-width) + 22px;
+    property <length> slot-w: max(base-slot, (self.width - pad * 2) / 2);
+
+    height: 32px;
+    min-width: base-slot * 2 + pad * 2;
+    preferred-width: base-slot * 2 + pad * 2;
+    border-radius: 16px;
+    background: Theme.control;
+    border-width: 1px;
+    border-color: Theme.glass-rim;
+
+    Rectangle {
+        x: root.pad + clamp(root.active, 0, 1) * root.slot-w;
+        y: root.pad;
+        width: root.slot-w;
+        height: parent.height - root.pad * 2;
+        border-radius: 13px;
+        background: Theme.accent-glass;
+        border-width: 1px;
+        border-color: #ffffff52;
+        drop-shadow-color: #ffbe0028;
+        drop-shadow-blur: 8px;
+        drop-shadow-offset-y: 1px;
+
+        animate x { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    }
+
+    HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        padding: root.pad;
+        Rectangle {
+            width: root.slot-w;
+            t0 := Text { width: parent.width; height: parent.height; text: root.opt0; font-size: 12px; font-weight: root.active == 0 ? 600 : 500; color: root.active == 0 ? Theme.accent-ink : Theme.slate; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.selected(0); } }
+        }
+        Rectangle {
+            width: root.slot-w;
+            t1 := Text { width: parent.width; height: parent.height; text: root.opt1; font-size: 12px; font-weight: root.active == 1 ? 600 : 500; color: root.active == 1 ? Theme.accent-ink : Theme.slate; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.selected(1); } }
+        }
+    }
+}
+
+component SegSlide3 inherits Rectangle {
+    in property <string> opt0;
+    in property <string> opt1;
+    in property <string> opt2;
+    in property <int> active: 0;
+    callback selected(int);
+
+    property <length> pad: 3px;
+    property <length> base-slot: max(max(t0.preferred-width, t1.preferred-width), t2.preferred-width) + 20px;
+    property <length> slot-w: max(base-slot, (self.width - pad * 2) / 3);
+
+    height: 32px;
+    min-width: base-slot * 3 + pad * 2;
+    preferred-width: base-slot * 3 + pad * 2;
+    border-radius: 16px;
+    background: Theme.control;
+    border-width: 1px;
+    border-color: Theme.glass-rim;
+
+    Rectangle {
+        x: root.pad + clamp(root.active, 0, 2) * root.slot-w;
+        y: root.pad;
+        width: root.slot-w;
+        height: parent.height - root.pad * 2;
+        border-radius: 13px;
+        background: Theme.accent-glass;
+        border-width: 1px;
+        border-color: #ffffff52;
+        drop-shadow-color: #ffbe0028;
+        drop-shadow-blur: 8px;
+        drop-shadow-offset-y: 1px;
+
+        animate x { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    }
+
+    HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        padding: root.pad;
+        Rectangle {
+            width: root.slot-w;
+            t0 := Text { width: parent.width; height: parent.height; text: root.opt0; font-size: 12px; font-weight: root.active == 0 ? 600 : 500; color: root.active == 0 ? Theme.accent-ink : Theme.slate; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.selected(0); } }
+        }
+        Rectangle {
+            width: root.slot-w;
+            t1 := Text { width: parent.width; height: parent.height; text: root.opt1; font-size: 12px; font-weight: root.active == 1 ? 600 : 500; color: root.active == 1 ? Theme.accent-ink : Theme.slate; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.selected(1); } }
+        }
+        Rectangle {
+            width: root.slot-w;
+            t2 := Text { width: parent.width; height: parent.height; text: root.opt2; font-size: 12px; font-weight: root.active == 2 ? 600 : 500; color: root.active == 2 ? Theme.accent-ink : Theme.slate; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.selected(2); } }
+        }
+    }
+}
+
+component SegSlide4 inherits Rectangle {
+    in property <string> opt0;
+    in property <string> opt1;
+    in property <string> opt2;
+    in property <string> opt3;
+    in property <int> active: 0;
+    callback selected(int);
+
+    property <length> pad: 3px;
+    property <length> base-slot: max(max(t0.preferred-width, t1.preferred-width), max(t2.preferred-width, t3.preferred-width)) + 16px;
+    property <length> slot-w: max(base-slot, (self.width - pad * 2) / 4);
+
+    height: 32px;
+    min-width: base-slot * 4 + pad * 2;
+    preferred-width: base-slot * 4 + pad * 2;
+    border-radius: 16px;
+    background: Theme.control;
+    border-width: 1px;
+    border-color: Theme.glass-rim;
+
+    Rectangle {
+        x: root.pad + clamp(root.active, 0, 3) * root.slot-w;
+        y: root.pad;
+        width: root.slot-w;
+        height: parent.height - root.pad * 2;
+        border-radius: 13px;
+        background: Theme.accent-glass;
+        border-width: 1px;
+        border-color: #ffffff52;
+        drop-shadow-color: #ffbe0028;
+        drop-shadow-blur: 8px;
+        drop-shadow-offset-y: 1px;
+
+        animate x { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    }
+
+    HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        padding: root.pad;
+        Rectangle {
+            width: root.slot-w;
+            t0 := Text { width: parent.width; height: parent.height; text: root.opt0; font-size: 12px; font-weight: root.active == 0 ? 600 : 500; color: root.active == 0 ? Theme.accent-ink : Theme.slate; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.selected(0); } }
+        }
+        Rectangle {
+            width: root.slot-w;
+            t1 := Text { width: parent.width; height: parent.height; text: root.opt1; font-size: 12px; font-weight: root.active == 1 ? 600 : 500; color: root.active == 1 ? Theme.accent-ink : Theme.slate; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.selected(1); } }
+        }
+        Rectangle {
+            width: root.slot-w;
+            t2 := Text { width: parent.width; height: parent.height; text: root.opt2; font-size: 12px; font-weight: root.active == 2 ? 600 : 500; color: root.active == 2 ? Theme.accent-ink : Theme.slate; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.selected(2); } }
+        }
+        Rectangle {
+            width: root.slot-w;
+            t3 := Text { width: parent.width; height: parent.height; text: root.opt3; font-size: 12px; font-weight: root.active == 3 ? 600 : 500; color: root.active == 3 ? Theme.accent-ink : Theme.slate; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.selected(3); } }
+        }
+    }
+}
+
+component SegOption inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 26px;
+    min-width: txt.preferred-width + 18px;
+    border-radius: 13px;
+    background: active ? Theme.accent : (ta.has-hover ? Theme.row-hover : transparent);
+    opacity: ta.pressed ? 0.86 : 1.0;
+
+    animate opacity { duration: 110ms; }
+
+    txt := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        font-size: 12px;
+        font-weight: active ? 600 : 500;
+        color: active ? Theme.accent-ink : Theme.slate;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component IosSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    callback toggled(bool);
+
+    width: 44px;
+    height: 24px;
+    border-radius: 12px;
+    background: checked ? Theme.accent : Theme.switch-off;
+
+    Rectangle {
+        x: checked ? (ta.pressed ? 20px : 22px) : 2px;
+        y: 2px;
+        width: ta.pressed ? 22px : 20px;
+        height: 20px;
+        border-radius: 10px;
+        background: #ffffff;
+        drop-shadow-color: #0000002e;
+        drop-shadow-blur: 4px;
+        drop-shadow-offset-y: 1px;
+        animate x { duration: 210ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate width { duration: 120ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+// SVG "i" info badge with Liquid Glass hover feedback
+component InfoBadge inherits Rectangle {
+    in property <string> tip;
+    callback show-tip(string, length, length);
+    callback hide-tip();
+
+    width: 18px;
+    height: 18px;
+    border-radius: 9px;
+    background: ta.has-hover ? Theme.accent-soft : Theme.surface-sub;
+    border-width: 1px;
+    border-color: ta.has-hover ? Theme.accent-ring : Theme.glass-rim;
+
+    // SVG circle + "i" stem & dot
+    Path {
+        x: 0px;
+        y: 0px;
+        width: 18px;
+        height: 18px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 18;
+        viewbox-height: 18;
+        fill: ta.has-hover ? Theme.accent : Theme.slate;
+        // Dot of "i"
+        MoveTo { x: 9; y: 4.5; }
+        ArcTo { x: 9; y: 6.3; radius-x: 0.9; radius-y: 0.9; sweep: true; }
+        ArcTo { x: 9; y: 4.5; radius-x: 0.9; radius-y: 0.9; sweep: true; }
+        Close {}
+        // Stem of "i"
+        MoveTo { x: 8.2; y: 7.8; }
+        LineTo { x: 9.8; y: 7.8; }
+        LineTo { x: 9.8; y: 13.5; }
+        LineTo { x: 8.2; y: 13.5; }
+        Close {}
+    }
+
+    ta := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        accessible-role: button;
+        accessible-label: "Info";
+        mouse-cursor: help;
+        changed has-hover => {
+            if self.has-hover {
+                root.show-tip(root.tip, root.absolute-position.x, root.absolute-position.y);
+            } else {
+                root.hide-tip();
+            }
+        }
+        clicked => {
+            root.show-tip(root.tip, root.absolute-position.x, root.absolute-position.y);
+        }
+    }
+}
+
+// Classic Apple-style Gold Padlock layered from crisp 128px SDF sprites (Open -> Connecting -> Spring Shut -> Error), zero orb/box background
+component LockHero inherits Rectangle {
+    in property <int> status: 0; // 0=open, 1=connecting, 2=closed
+    in property <bool> has-error: false;
+    in property <image> body-img;
+    in property <image> shackle-open-img;
+    in property <image> shackle-closed-img;
+
+    property <float> pulse: status == 1 ? (0.5 + 0.5 * Math.sin(animation-tick() / 1s * 240deg)) : 0.0;
+    property <length> shackle-y: (status == 2 || has-error) ? 2px : status == 1 ? (0.5px + 1.5px * Math.sin(animation-tick() / 1s * 260deg)) : -1.5px;
+
+    width: 52px;
+    height: 52px;
+
+    animate shackle-y { duration: 280ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+
+    // Edge-free soft radial glow only while connecting, connected, or errored
+    Rectangle {
+        x: -6px;
+        y: -6px;
+        width: 64px;
+        height: 64px;
+        background: has-error ? @radial-gradient(circle, #ff453a2c 0%, #ff453a00 70%)
+            : status == 1 ? @radial-gradient(circle, #ffbe003e 0%, #ffbe0000 70%)
+            : status == 2 ? @radial-gradient(circle, #30d1582a 0%, #30d15800 70%)
+            : transparent;
+        opacity: status == 1 ? (0.45 + 0.55 * pulse) : 1.0;
+        animate opacity { duration: 240ms; }
+    }
+
+    // Open shackle sprite (lifts up cleanly when disconnected without error)
+    Image {
+        x: 0px;
+        y: root.shackle-y;
+        width: parent.width;
+        height: parent.height;
+        source: root.shackle-open-img;
+        image-fit: contain;
+        opacity: (status == 0 && !has-error) ? 1.0 : 0.0;
+        animate opacity { duration: 150ms; }
+    }
+
+    // Closed shackle sprite (slides & snaps into body on connecting/connected/error)
+    Image {
+        x: 0px;
+        y: root.shackle-y;
+        width: parent.width;
+        height: parent.height;
+        source: root.shackle-closed-img;
+        image-fit: contain;
+        opacity: (status == 0 && !has-error) ? 0.0 : 1.0;
+        animate opacity { duration: 150ms; }
+    }
+
+    // Apple-style warm gold padlock body
+    Image {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        source: root.body-img;
+        image-fit: contain;
+    }
+
+    // Error red cross on failed state
+    if has-error : Rectangle {
+        x: 18px;
+        y: 28px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: #ffffff;
+        Path {
+            x: 3.5px;
+            y: 3.5px;
+            width: 9px;
+            height: 9px;
+            stroke: #eb2626;
+            stroke-width: 2.3px;
+            MoveTo { x: 1; y: 1; }
+            LineTo { x: 8; y: 8; }
+            MoveTo { x: 8; y: 1; }
+            LineTo { x: 1; y: 8; }
+        }
+    }
+
+    // Connected emerald check badge
+    if status == 2 && !has-error : Rectangle {
+        x: 35px;
+        y: 35px;
+        width: 15px;
+        height: 15px;
+        border-radius: 7.5px;
+        background: #30d158;
+        border-width: 1.5px;
+        border-color: Theme.surface-solid;
+        Path {
+            x: 3.5px;
+            y: 3.5px;
+            width: 8px;
+            height: 8px;
+            stroke: #ffffff;
+            stroke-width: 1.9px;
+            MoveTo { x: 1; y: 4.2; }
+            LineTo { x: 3.2; y: 6.4; }
+            LineTo { x: 7; y: 1.6; }
+        }
+    }
+}
+
+component PillInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <string> font-fam: "Onest";
+    in property <InputType> input-type: InputType.text;
+    callback edited(string);
+
+    height: 34px;
+    border-radius: 10px;
+    background: ti.has-focus ? Theme.surface-solid : Theme.surface-sub;
+    border-width: ti.has-focus ? 1.5px : 1px;
+    border-color: ti.has-focus ? Theme.accent-ring : Theme.glass-rim;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        ti := TextInput {
+            text <=> root.text;
+            font-family: root.font-fam;
+            input-type: root.input-type;
+            color: Theme.ink;
+            font-size: 12.5px;
+            vertical-alignment: center;
+            single-line: true;
+            edited => { root.edited(self.text); }
+        }
+    }
+
+    if root.text == "" : Text {
+        x: 12px;
+        text: root.placeholder;
+        font-family: root.font-fam;
+        color: Theme.steel;
+        font-size: 12.5px;
+        vertical-alignment: center;
+    }
+}
+
+component MonoBox inherits Rectangle {
+    in-out property <string> text;
+    in property <bool> read-only: false;
+    in property <string> placeholder: "";
+    callback edited(string);
+
+    border-radius: 10px;
+    background: Theme.dark ? #0e0e13d8 : #f4f6fbd8;
+    border-width: ti.has-focus && !read-only ? 1.5px : 1px;
+    border-color: ti.has-focus && !read-only ? Theme.accent-ring : Theme.glass-rim;
+    clip: true;
+
+    sv := CustomScrollView {
+        content-h: ti.preferred-height + 20px;
+
+        ti := TextInput {
+            x: 12px;
+            y: 10px;
+            width: max(40px, sv.visible-w - 28px);
+            text <=> root.text;
+            font-family: Theme.mono;
+            font-size: 12px;
+            color: Theme.ink;
+            single-line: false;
+            wrap: word-wrap;
+            read-only: root.read-only;
+            edited => { root.edited(self.text); }
+        }
+    }
+
+    if root.text == "" && placeholder != "" : Text {
+        x: 12px;
+        y: 10px;
+        width: parent.width - 28px;
+        text: root.placeholder;
+        font-family: Theme.mono;
+        font-size: 12px;
+        color: Theme.steel;
+        wrap: word-wrap;
+    }
+}
+
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 36px;
+    border-radius: 10px;
+    background: !active && ta.has-hover ? Theme.row-hover : transparent;
+    opacity: ta.pressed ? 0.84 : 1.0;
+
+    animate opacity { duration: 110ms; }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 12px;
+        Text {
+            text: root.label;
+            font-size: 13px;
+            font-weight: active ? 600 : 500;
+            color: active ? Theme.accent-ink : (ta.has-hover ? Theme.ink : Theme.slate);
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// iOS 26/27 Liquid Glass Card (translucent frosted fill + specular rim + soft drop shadow)
+component Card inherits Rectangle {
+    in property <bool> active-glow: false;
+    in property <color> glow-color: #32d74b30;
+
+    background: Theme.surface;
+    border-radius: 22px;
+    border-width: 1px;
+    border-color: Theme.glass-rim;
+    drop-shadow-color: active-glow ? root.glow-color : Theme.glass-shadow;
+    drop-shadow-blur: active-glow ? 26px : 18px;
+    drop-shadow-offset-y: 4px;
+
+    animate drop-shadow-blur { duration: 280ms; }
+}
+
+component ProfileRow inherits Rectangle {
+    in property <ProfileItem> item;
+    in property <bool> show-actions: false;
+    in property <bool> show-country: false;
+    callback select-clicked();
+    callback ping-clicked();
+    callback edit-clicked();
+    callback delete-clicked();
+
+    // Sits inside 22px Card with 12px padding => R_inner = 22 - 12 = 10px
+    height: 60px;
+    border-radius: 10px;
+    background: item.selected ? Theme.accent-soft : (row-ta.has-hover ? Theme.row-hover : Theme.surface-sub);
+    border-width: 1px;
+    border-color: item.selected ? Theme.accent-ring : Theme.glass-rim;
+    opacity: row-ta.pressed ? 0.90 : 1.0;
+
+    animate opacity { duration: 100ms; }
+
+    row-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.select-clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 10px;
+        alignment: space-between;
+
+        HorizontalLayout {
+            spacing: 10px;
+            horizontal-stretch: 1;
+            min-width: 0;
+
+            if item.has_flag : VerticalLayout {
+                alignment: center;
+                Image {
+                    source: item.flag_icon;
+                    width: 20px;
+                    height: 20px;
+                    image-fit: contain;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 3px;
+                horizontal-stretch: 1;
+                min-width: 0;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    min-width: 0;
+                    Text {
+                        text: item.title;
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: Theme.ink;
+                        overflow: elide;
+                        min-width: 0;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    if show-country && item.country != "" : Rectangle {
+                        height: 18px;
+                        border-radius: 9px;
+                        background: Theme.surface-solid;
+                        border-width: 1px;
+                        border-color: Theme.glass-rim;
+                        HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 7px;
+                            Text { text: item.country; font-size: 10.5px; color: Theme.slate; vertical-alignment: center; }
+                        }
+                    }
+                    if item.ping_state != 0 : Rectangle {
+                        height: 18px;
+                        border-radius: 9px;
+                        background: item.ping_state == 1 ? Theme.green-soft : Theme.red-soft;
+                        HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 7px;
+                            Text {
+                                text: item.ping_text;
+                                font-size: 11px;
+                                font-weight: 500;
+                                color: item.ping_state == 1 ? Theme.green-ink : Theme.red-ink;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: item.subtitle;
+                    font-size: 11.5px;
+                    font-weight: 400;
+                    color: Theme.steel;
+                    overflow: elide;
+                    min-width: 0;
+                }
+            }
+        }
+
+        if show-actions : VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 6px;
+                PillButton { label: Tr.btn-ping; px: 10px; py: 4px; font-sz: 11.5px; clicked => { root.ping-clicked(); } }
+                PillButton { label: Tr.btn-edit; px: 10px; py: 4px; font-sz: 11.5px; clicked => { root.edit-clicked(); } }
+                PillButton { label: Tr.btn-delete; kind: 2; px: 10px; py: 4px; font-sz: 11.5px; clicked => { root.delete-clicked(); } }
+            }
+        }
+    }
+}
+
+component WinCtrlBtn inherits Rectangle {
+    in property <int> kind: 0; // 0 = min, 1 = max, 2 = close/tray
+    in property <bool> is-max: false;
+    callback clicked();
+
+    width: 34px;
+    height: 28px;
+    border-radius: 8px;
+    background: ta.has-hover ? (kind == 2 ? Theme.red-soft : Theme.row-hover) : transparent;
+    opacity: ta.pressed ? 0.8 : 1.0;
+
+    animate opacity { duration: 100ms; }
+
+    if kind == 0 : Rectangle {
+        width: 10px;
+        height: 1.5px;
+        border-radius: 1px;
+        background: ta.has-hover ? Theme.ink : Theme.slate;
+    }
+
+    if kind == 1 : Rectangle {
+        width: 9px;
+        height: 9px;
+        border-radius: 2px;
+        border-width: 1.5px;
+        border-color: ta.has-hover ? Theme.ink : Theme.slate;
+    }
+
+    if kind == 2 : Path {
+        width: 9px;
+        height: 9px;
+        stroke: ta.has-hover ? Theme.red-ink : Theme.slate;
+        stroke-width: 1.5px;
+        MoveTo { x: 0; y: 0; }
+        LineTo { x: 9; y: 9; }
+        MoveTo { x: 9; y: 0; }
+        LineTo { x: 0; y: 9; }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ResizeHandle inherits TouchArea {
+    in property <int> edge: 0;
+    callback drag-resize(int, length, length);
+
+    property <length> down-x: 0px;
+    property <length> down-y: 0px;
+
+    pointer-event(ev) => {
+        if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+            self.down-x = self.mouse-x;
+            self.down-y = self.mouse-y;
+        }
+    }
+    moved => {
+        if self.pressed {
+            root.drag-resize(root.edge, self.mouse-x - self.down-x, self.mouse-y - self.down-y);
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "SingLite — VPN клиент";
+    icon: root.brand_icon;
+    no-frame: true;
+    default-font-family: "Onest";
+    preferred-width: 950px;
+    preferred-height: 660px;
+    min-width: 760px;
+    min-height: 520px;
+    background: Theme.bg;
+
+    in-out property <bool> dark_mode <=> Theme.dark;
+    in-out property <bool> en_lang <=> Tr.en;
+    in-out property <bool> is_maximized: false;
+    in-out property <int> active_tab: 0;
+    in-out property <float> tab_enter: 1.0;
+    in-out property <image> brand_icon;
+    in-out property <image> lock_body_icon;
+    in-out property <image> lock_shackle_open_icon;
+    in-out property <image> lock_shackle_closed_icon;
+    in-out property <string> app_version: "0.1.0";
+    in-out property <string> sys_info_line: "sing-box";
+
+    animate tab_enter { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+    // Floating InfoBadge hint state
+    in-out property <string> hint_text: "";
+    in-out property <length> hint_x: 0px;
+    in-out property <length> hint_y: 0px;
+
+    in-out property <int> conn_status: 0; // 0=disconnected, 1=connecting, 2=connected
+    in-out property <bool> core_installed: true;
+    in-out property <string> core_path_info: "";
+    in-out property <bool> show_tun_admin: false;
+    in-out property <string> error_text: "";
+
+    in-out property <string> active_profile_name: "Профиль не выбран";
+    in-out property <string> active_profile_desc: "";
+    in-out property <bool> active_has_flag: false;
+    in-out property <image> active_flag_icon;
+
+    in-out property <bool> is_tun: false;
+    in-out property <int> routing_mode: 0;
+    in-out property <int> sort_mode: 0;
+
+    in-out property <string> stat_down: "0 KB/s";
+    in-out property <string> stat_up: "0 KB/s";
+    in-out property <string> stat_total: "0 MB / 0 MB";
+    in-out property <string> stat_conns: "0";
+
+    in-out property <[ProfileItem]> profiles;
+    in-out property <[SubItem]> subscriptions;
+
+    in-out property <string> import_text;
+    in-out property <string> sub_name;
+    in-out property <string> sub_url;
+
+    in-out property <string> direct_rules;
+    in-out property <string> proxy_rules;
+    in-out property <string> block_rules;
+
+    in-out property <string> mixed_port: "2080";
+    in-out property <string> local_dns: "local";
+    in-out property <int> dns_preset: 0;
+    in-out property <bool> allow_lan: false;
+    in-out property <bool> autostart: false;
+    in-out property <bool> auto_connect: false;
+    in-out property <bool> start_minimized: false;
+
+    in-out property <string> logs_text;
+    in-out property <bool> auto_scroll_logs: true;
+
+    in-out property <string> toast_text;
+    in-out property <bool> show_json_modal: false;
+    in-out property <string> preview_json;
+
+    in-out property <bool> show_edit_modal: false;
+    in-out property <string> edit_id;
+    in-out property <string> edit_name;
+    in-out property <int> edit_kind: 0;
+    in-out property <int> edit_proto: 0;
+    in-out property <string> edit_server;
+    in-out property <string> edit_port: "443";
+    in-out property <string> edit_uuid;
+    in-out property <string> edit_password;
+    in-out property <string> edit_flow_or_method;
+    in-out property <int> edit_transport: 0;
+    in-out property <int> edit_tls: 1;
+    in-out property <string> edit_sni;
+    in-out property <string> edit_path;
+    in-out property <string> edit_fp: "chrome";
+    in-out property <string> edit_pbk;
+    in-out property <string> edit_sid;
+    in-out property <bool> edit_insecure: false;
+    in-out property <string> edit_raw_json;
+
+    // Callbacks
+    callback switch-tab(int);
+    callback drag-delta(length, length);
+    callback resize-edge(int, length, length);
+    callback minimize-window();
+    callback toggle-maximize();
+    callback toggle-connect();
+    callback set-proxy-mode(bool);
+    callback set-routing-mode(int);
+    callback set-sort-mode(int);
+    callback set-theme(bool);
+    callback set-lang(bool);
+    callback toggle-autostart(bool);
+    callback mark-routing-dirty();
+    callback save-settings(bool);
+    callback select-profile(string);
+    callback delete-profile(string);
+    callback ping-profile(string);
+    callback ping-all();
+    callback import-profiles(string);
+    callback import-from-file();
+    callback add-subscription(string, string);
+    callback update-subscription(string);
+    callback delete-subscription(string);
+    callback install-core();
+    callback update-app();
+    callback elevate-app();
+    callback preview-runtime-json();
+    callback open-edit-modal(string);
+    callback save-edit-modal();
+    callback clear-logs();
+    callback hide-to-tray();
+    callback quit-app();
+
+    function display-tip(txt: string, ax: length, ay: length) {
+        root.hint_text = txt;
+        root.hint_x = clamp(ax - 240px, 16px, root.width - 280px);
+        root.hint_y = max(54px, ay - 76px);
+    }
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg;
+        border-radius: root.is_maximized ? 0px : 10px;
+        border-width: 1px;
+        border-color: Theme.glass-rim;
+        clip: true;
+
+        // Subtle atmospheric Liquid Glass ambient light bleed behind cards
+        Rectangle {
+            x: parent.width - 440px;
+            y: -120px;
+            width: 520px;
+            height: 420px;
+            border-radius: 260px;
+            background: conn_status == 2
+                ? @radial-gradient(circle, #30d1581c 0%, #30d15800 72%)
+                : @radial-gradient(circle, #ffbe0018 0%, #ffbe0000 72%);
+        }
+
+        VerticalLayout {
+            // --- CUSTOM FRAMELESS TOP BAR ---
+            Rectangle {
+                height: 44px;
+                background: Theme.sidebar;
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 8px;
+                    spacing: 8px;
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+
+                        drag_ta := TouchArea {
+                            property <length> down-x: 0px;
+                            property <length> down-y: 0px;
+                            pointer-event(ev) => {
+                                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                    self.down-x = self.mouse-x;
+                                    self.down-y = self.mouse-y;
+                                }
+                            }
+                            moved => {
+                                if self.pressed {
+                                    root.drag-delta(self.mouse-x - self.down-x, self.mouse-y - self.down-y);
+                                }
+                            }
+                            double-clicked => { root.toggle-maximize(); }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 9px;
+                            alignment: start;
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    source: root.brand_icon;
+                                    width: 20px;
+                                    height: 20px;
+                                    image-fit: contain;
+                                }
+                            }
+                            Text {
+                                text: "SingLite";
+                                font-size: 13.5px;
+                                font-weight: 700;
+                                color: Theme.ink;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 4px;
+                            WinCtrlBtn { kind: 0; clicked => { root.minimize-window(); } }
+                            WinCtrlBtn { kind: 1; is-max: root.is_maximized; clicked => { root.toggle-maximize(); } }
+                            WinCtrlBtn { kind: 2; clicked => { root.hide-to-tray(); } }
+                        }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+
+            // --- BODY ---
+            HorizontalLayout {
+                vertical-stretch: 1;
+
+                // Sidebar with Telegram-style sliding active glass pill
+                Rectangle {
+                    width: 208px;
+                    background: Theme.sidebar;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 10px;
+
+                        Rectangle {
+                            height: 196px;
+
+                            // Sliding golden Liquid Glass active pill behind NavItems
+                            Rectangle {
+                                x: 0px;
+                                y: clamp(root.active_tab, 0, 4) * 40px;
+                                width: parent.width;
+                                height: 36px;
+                                border-radius: 10px;
+                                background: Theme.accent-glass;
+                                border-width: 1px;
+                                border-color: #ffffff52;
+                                drop-shadow-color: #ffbe002e;
+                                drop-shadow-blur: 10px;
+                                drop-shadow-offset-y: 2px;
+
+                                animate y { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+                                Rectangle {
+                                    x: 4px;
+                                    y: 10px;
+                                    width: 3px;
+                                    height: 16px;
+                                    border-radius: 1.5px;
+                                    background: #16161a55;
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 4px;
+                                NavItem { label: Tr.nav-overview; active: active_tab == 0; clicked => { root.switch-tab(0); } }
+                                NavItem { label: Tr.nav-profiles; active: active_tab == 1; clicked => { root.switch-tab(1); } }
+                                NavItem { label: Tr.nav-routing; active: active_tab == 2; clicked => { root.switch-tab(2); } }
+                                NavItem { label: Tr.nav-settings; active: active_tab == 3; clicked => { root.switch-tab(3); } }
+                                NavItem { label: Tr.nav-logs; active: active_tab == 4; clicked => { root.switch-tab(4); } }
+                            }
+                        }
+
+                        Rectangle { vertical-stretch: 1; }
+
+                        // Language Switcher (RU | EN)
+                        SegSlide2 {
+                            opt0: "RU";
+                            opt1: "EN";
+                            active: root.en_lang ? 1 : 0;
+                            selected(i) => { root.set-lang(i == 1); }
+                        }
+
+                        // Theme Switcher (Light | Dark)
+                        SegSlide2 {
+                            opt0: Tr.theme-light;
+                            opt1: Tr.theme-dark;
+                            active: dark_mode ? 1 : 0;
+                            selected(i) => { dark_mode = (i == 1); root.set-theme(dark_mode); }
+                        }
+
+                        PillButton { label: Tr.quit-app; kind: 2; clicked => { root.quit-app(); } }
+                    }
+                }
+                Rectangle { width: 1px; background: Theme.border; }
+
+                // Main Custom-Scrollbar Workspace with Telegram tab slide+fade
+                main_sv := CustomScrollView {
+                    horizontal-stretch: 1;
+                    content-h: main_content.preferred-height;
+                    scroll-key: root.active_tab;
+
+                    main_content := VerticalLayout {
+                        width: main_sv.visible-w - 10px;
+                        height: max(self.preferred-height, main_sv.visible-h);
+                        padding: 20px;
+                        spacing: 14px;
+                        alignment: start;
+
+                        // Explicit height bound fixes CustomScrollView scrolling
+                        Rectangle {
+                            height: tab_inner.preferred-height;
+                            opacity: root.tab_enter;
+                            tab_inner := VerticalLayout {
+                                width: parent.width;
+                                y: (1.0 - root.tab_enter) * 12px;
+                                spacing: 14px;
+
+                                // --- TAB 0: OVERVIEW ---
+                                if active_tab == 0 : VerticalLayout {
+                                    spacing: 14px;
+                                    // Uniform 36px PageHeader across all 5 tabs
+                                    HorizontalLayout {
+                                        height: 36px;
+                                        alignment: space-between;
+                                        Text { text: Tr.hdr-overview; height: 36px; font-size: 22px; font-weight: 700; color: Theme.ink; vertical-alignment: center; }
+                                    }
+
+                                    if !core_installed : Rectangle {
+                                        border-radius: 16px;
+                                        background: Theme.warn-bg;
+                                        border-width: 1px;
+                                        border-color: Theme.warn-border;
+                                        HorizontalLayout {
+                                            padding: 12px;
+                                            spacing: 10px;
+                                            alignment: space-between;
+                                            Text { text: Tr.core-missing; color: Theme.orange; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; min-width: 0; }
+                                            VerticalLayout { alignment: center; PillButton { label: Tr.btn-install; kind: 1; px: 12px; min-h: 28px; font-sz: 12px; clicked => { root.install-core(); } } }
+                                        }
+                                    }
+
+                                    if show_tun_admin : Rectangle {
+                                        border-radius: 16px;
+                                        background: Theme.warn-bg;
+                                        border-width: 1px;
+                                        border-color: Theme.warn-border;
+                                        HorizontalLayout {
+                                            padding: 12px;
+                                            spacing: 10px;
+                                            alignment: space-between;
+                                            Text { text: Tr.tun-admin; color: Theme.orange; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; min-width: 0; }
+                                            VerticalLayout { alignment: center; PillButton { label: Tr.btn-admin; px: 12px; min-h: 28px; font-sz: 12px; clicked => { root.elevate-app(); } } }
+                                        }
+                                    }
+
+                                    if error_text != "" && !(show_tun_admin && error_text == "Для режима TUN требуются права администратора") : Rectangle {
+                                        border-radius: 16px;
+                                        background: Theme.red-soft;
+                                        border-width: 1px;
+                                        border-color: Theme.red;
+                                        HorizontalLayout {
+                                            padding: 12px;
+                                            Text { text: root.error_text; color: Theme.red-ink; font-family: Theme.mono; font-size: 12px; wrap: word-wrap; }
+                                        }
+                                    }
+
+                                    // Hero Liquid Glass Card with Animated LockHero Orb
+                                    Card {
+                                        active-glow: conn_status != 0;
+                                        glow-color: conn_status == 2 ? #32d74b2a : #ffbe0034;
+
+                                        VerticalLayout {
+                                            padding: 16px;
+                                            spacing: 14px;
+
+                                            HorizontalLayout {
+                                                spacing: 14px;
+                                                alignment: space-between;
+
+                                                HorizontalLayout {
+                                                    spacing: 14px;
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0;
+
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        LockHero {
+                                                            status: root.conn_status;
+                                                            has-error: root.error_text != "" && root.conn_status == 0;
+                                                            body-img: root.lock_body_icon;
+                                                            shackle-open-img: root.lock_shackle_open_icon;
+                                                            shackle-closed-img: root.lock_shackle_closed_icon;
+                                                        }
+                                                    }
+
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        spacing: 4px;
+                                                        horizontal-stretch: 1;
+                                                        min-width: 0;
+
+                                                        Text {
+                                                            text: conn_status == 2 ? Tr.st-connected : conn_status == 1 ? Tr.st-connecting : Tr.st-disconnected;
+                                                            font-size: 22px;
+                                                            font-weight: 700;
+                                                            color: conn_status == 2 ? Theme.green-ink : conn_status == 1 ? Theme.orange : Theme.ink;
+                                                        }
+                                                        HorizontalLayout {
+                                                            spacing: 6px;
+                                                            min-width: 0;
+                                                            if active_has_flag : VerticalLayout {
+                                                                alignment: center;
+                                                                Image { source: active_flag_icon; width: 17px; height: 17px; image-fit: contain; }
+                                                            }
+                                                            Text {
+                                                                text: active_profile_name;
+                                                                font-size: 13.5px;
+                                                                font-weight: 600;
+                                                                color: Theme.ink;
+                                                                overflow: elide;
+                                                                min-width: 0;
+                                                                horizontal-stretch: 1;
+                                                                vertical-alignment: center;
+                                                            }
+                                                        }
+                                                        if active_profile_desc != "" : Text {
+                                                            text: active_profile_desc;
+                                                            font-size: 12px;
+                                                            font-weight: 400;
+                                                            color: Theme.steel;
+                                                            overflow: elide;
+                                                            min-width: 0;
+                                                        }
+                                                    }
+                                                }
+
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    horizontal-stretch: 0;
+                                                    PillButton {
+                                                        label: conn_status == 2 ? Tr.btn-disconnect : conn_status == 1 ? Tr.st-connecting : Tr.btn-connect;
+                                                        kind: conn_status == 2 ? 2 : conn_status == 1 ? 0 : 1;
+                                                        enabled: conn_status != 1;
+                                                        px: 22px;
+                                                        py: 9px;
+                                                        font-sz: 13.5px;
+                                                        clicked => { root.toggle-connect(); }
+                                                    }
+                                                }
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 10px;
+                                                alignment: space-between;
+                                                HorizontalLayout {
+                                                    spacing: 7px;
+                                                    Text { text: Tr.lbl-mode; height: 32px; font-size: 12px; color: Theme.slate; vertical-alignment: center; }
+                                                    SegSlide2 {
+                                                        opt0: "System Proxy";
+                                                        opt1: "TUN";
+                                                        active: is_tun ? 1 : 0;
+                                                        selected(i) => { root.set-proxy-mode(i == 1); }
+                                                    }
+                                                }
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    Text { text: Tr.lbl-route; height: 32px; font-size: 12px; color: Theme.slate; vertical-alignment: center; }
+                                                    VerticalLayout { alignment: center; InfoBadge { tip: Tr.tip-route; show-tip(t, x, y) => { root.display-tip(t, x, y); } hide-tip => { root.hint_text = ""; } } }
+                                                    SegSlide3 {
+                                                        opt0: Tr.route-smart;
+                                                        opt1: Tr.route-all;
+                                                        opt2: Tr.route-list;
+                                                        active: routing_mode;
+                                                        selected(i) => { root.set-routing-mode(i); }
+                                                    }
+                                                }
+                                            }
+
+                                            if routing_mode == 2 && proxy_rules == "" : Rectangle {
+                                                border-radius: 12px;
+                                                background: Theme.warn-bg;
+                                                border-width: 1px;
+                                                border-color: Theme.warn-border;
+                                                HorizontalLayout {
+                                                    padding: 10px;
+                                                    spacing: 8px;
+                                                    alignment: space-between;
+                                                    Text { text: Tr.warn-whitelist-empty; color: Theme.orange; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; min-width: 0; }
+                                                    VerticalLayout { alignment: center; PillButton { label: Tr.btn-fix-smart; kind: 1; px: 10px; min-h: 26px; font-sz: 11.5px; clicked => { root.set-routing-mode(0); } } }
+                                                }
+                                            }
+
+                                            Rectangle { height: 1px; background: Theme.border; }
+
+                                            HorizontalLayout {
+                                                spacing: 12px;
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    Text { text: Tr.stat-down; font-size: 11.5px; color: Theme.steel; }
+                                                    Text { text: stat_down; font-size: 14px; font-weight: 600; color: Theme.ink; }
+                                                }
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    Text { text: Tr.stat-up; font-size: 11.5px; color: Theme.steel; }
+                                                    Text { text: stat_up; font-size: 14px; font-weight: 600; color: Theme.ink; }
+                                                }
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    Text { text: Tr.stat-traffic; font-size: 11.5px; color: Theme.steel; }
+                                                    Text { text: stat_total; font-size: 14px; font-weight: 600; color: Theme.ink; }
+                                                }
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    Text { text: Tr.stat-conns; font-size: 11.5px; color: Theme.steel; }
+                                                    Text { text: stat_conns; font-size: 14px; font-weight: 600; color: Theme.ink; }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Quick Server Switcher (consistent 12px padding across header & rows)
+                                    Card {
+                                        VerticalLayout {
+                                            padding: 12px;
+                                            spacing: 10px;
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                Text { text: Tr.servers; height: 32px; font-size: 14.5px; font-weight: 600; color: Theme.ink; vertical-alignment: center; }
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        SegSlide3 {
+                                                            opt0: Tr.sort-default;
+                                                            opt1: Tr.sort-country;
+                                                            opt2: Tr.sort-ping;
+                                                            active: sort_mode;
+                                                            selected(i) => { root.set-sort-mode(i); }
+                                                        }
+                                                    }
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        PillButton { label: Tr.btn-ping; px: 12px; min-h: 32px; font-sz: 12px; clicked => { root.ping-all(); } }
+                                                    }
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        PillButton { label: Tr.btn-all; px: 12px; min-h: 32px; font-sz: 12px; clicked => { root.switch-tab(1); } }
+                                                    }
+                                                }
+                                            }
+
+                                            if profiles.length == 0 : Text {
+                                                text: Tr.empty-profiles;
+                                                color: Theme.slate; font-size: 12.5px; wrap: word-wrap;
+                                            }
+
+                                            for p in profiles : ProfileRow {
+                                                item: p;
+                                                show-actions: false;
+                                                show-country: sort_mode == 1;
+                                                select-clicked => { root.select-profile(p.id); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // --- TAB 1: PROFILES ---
+                                if active_tab == 1 : VerticalLayout {
+                                    spacing: 14px;
+                                    HorizontalLayout {
+                                        height: 36px;
+                                        alignment: space-between;
+                                        Text { text: Tr.hdr-profiles; height: 36px; font-size: 22px; font-weight: 700; color: Theme.ink; vertical-alignment: center; }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            PillButton { label: Tr.btn-new-manual; kind: 1; px: 14px; min-h: 32px; font-sz: 12px; clicked => { root.open-edit-modal(""); } }
+                                        }
+                                    }
+
+                                    Card {
+                                        VerticalLayout {
+                                            padding: 12px;
+                                            spacing: 10px;
+                                            Text { text: Tr.quick-import; font-size: 14px; font-weight: 600; color: Theme.ink; }
+                                            MonoBox {
+                                                text <=> root.import_text;
+                                                height: 78px;
+                                                placeholder: Tr.import-ph;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                PillButton { label: Tr.btn-import; kind: 1; clicked => { root.import-profiles(root.import_text); } }
+                                                PillButton { label: Tr.btn-from-file; clicked => { root.import-from-file(); } }
+                                            }
+                                        }
+                                    }
+
+                                    Card {
+                                        VerticalLayout {
+                                            padding: 12px;
+                                            spacing: 10px;
+                                            Text { text: Tr.subs; font-size: 14px; font-weight: 600; color: Theme.ink; }
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                PillInput { text <=> root.sub_name; placeholder: Tr.sub-name-ph; horizontal-stretch: 1; }
+                                                PillInput { text <=> root.sub_url; font-fam: Theme.mono; placeholder: "https://example.com/sub/..."; horizontal-stretch: 2; }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    PillButton { label: Tr.btn-add; kind: 1; min-h: 34px; clicked => { root.add-subscription(root.sub_name, root.sub_url); } }
+                                                }
+                                            }
+                                            for s in subscriptions : Rectangle {
+                                                height: 54px; border-radius: 10px; background: Theme.surface-sub; border-width: 1px; border-color: Theme.glass-rim;
+                                                HorizontalLayout {
+                                                    padding-left: 12px; padding-right: 10px; spacing: 8px; alignment: space-between;
+                                                    VerticalLayout {
+                                                        alignment: center; horizontal-stretch: 1; min-width: 0;
+                                                        Text { text: s.name; font-size: 13px; font-weight: 600; color: Theme.ink; overflow: elide; min-width: 0; }
+                                                        Text { text: s.url; font-size: 11.5px; color: Theme.steel; overflow: elide; min-width: 0; }
+                                                    }
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        HorizontalLayout {
+                                                            spacing: 6px;
+                                                            PillButton { label: Tr.btn-update; px: 10px; py: 4px; font-sz: 11.5px; clicked => { root.update-subscription(s.id); } }
+                                                            PillButton { label: Tr.btn-delete; kind: 2; px: 10px; py: 4px; font-sz: 11.5px; clicked => { root.delete-subscription(s.id); } }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Card {
+                                        VerticalLayout {
+                                            padding: 12px;
+                                            spacing: 10px;
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                Text { text: Tr.all-servers + " (" + profiles.length + ")"; height: 32px; font-size: 14.5px; font-weight: 600; color: Theme.ink; vertical-alignment: center; }
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        SegSlide3 {
+                                                            opt0: Tr.sort-default;
+                                                            opt1: Tr.sort-country;
+                                                            opt2: Tr.sort-ping;
+                                                            active: sort_mode;
+                                                            selected(i) => { root.set-sort-mode(i); }
+                                                        }
+                                                    }
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        PillButton { label: Tr.btn-ping-all; px: 12px; min-h: 32px; font-sz: 12px; clicked => { root.ping-all(); } }
+                                                    }
+                                                }
+                                            }
+                                            for p in profiles : ProfileRow {
+                                                item: p;
+                                                show-actions: true;
+                                                show-country: sort_mode == 1;
+                                                select-clicked => { root.select-profile(p.id); }
+                                                ping-clicked => { root.ping-profile(p.id); }
+                                                edit-clicked => { root.open-edit-modal(p.id); }
+                                                delete-clicked => { root.delete-profile(p.id); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // --- TAB 2: ROUTING ---
+                                if active_tab == 2 : VerticalLayout {
+                                    spacing: 14px;
+                                    HorizontalLayout {
+                                        height: 36px;
+                                        alignment: space-between;
+                                        Text { text: Tr.hdr-routing; height: 36px; font-size: 22px; font-weight: 700; color: Theme.ink; vertical-alignment: center; }
+                                    }
+
+                                    Card {
+                                        VerticalLayout {
+                                            padding: 12px;
+                                            spacing: 12px;
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                Text { text: Tr.route-mode-title; height: 32px; font-size: 14.5px; font-weight: 600; color: Theme.ink; vertical-alignment: center; }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    SegSlide3 {
+                                                        opt0: Tr.route-smart-long;
+                                                        opt1: Tr.route-all-long;
+                                                        opt2: Tr.route-list-long;
+                                                        active: routing_mode;
+                                                        selected(i) => { root.set-routing-mode(i); }
+                                                    }
+                                                }
+                                            }
+                                            Text {
+                                                text: Tr.route-hint;
+                                                font-size: 12px; color: Theme.slate;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 10px;
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1; spacing: 5px;
+                                                    Text { text: Tr.rules-direct; font-size: 12px; font-weight: 600; color: Theme.slate; }
+                                                    MonoBox { text <=> root.direct_rules; height: 210px; edited => { root.mark-routing-dirty(); } }
+                                                }
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1; spacing: 5px;
+                                                    Text { text: Tr.rules-proxy; font-size: 12px; font-weight: 600; color: Theme.slate; }
+                                                    MonoBox { text <=> root.proxy_rules; height: 210px; edited => { root.mark-routing-dirty(); } }
+                                                }
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1; spacing: 5px;
+                                                    Text { text: Tr.rules-block; font-size: 12px; font-weight: 600; color: Theme.slate; }
+                                                    MonoBox { text <=> root.block_rules; height: 210px; edited => { root.mark-routing-dirty(); } }
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                PillButton { label: Tr.btn-save-apply; kind: 1; clicked => { root.save-settings(false); } }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // --- TAB 3: SETTINGS ---
+                                if active_tab == 3 : VerticalLayout {
+                                    spacing: 14px;
+                                    HorizontalLayout {
+                                        height: 36px;
+                                        alignment: space-between;
+                                        Text { text: Tr.hdr-settings; height: 36px; font-size: 22px; font-weight: 700; color: Theme.ink; vertical-alignment: center; }
+                                    }
+
+                                    Card {
+                                        VerticalLayout {
+                                            padding: 16px;
+                                            spacing: 13px;
+
+                                            HorizontalLayout {
+                                                spacing: 14px;
+                                                VerticalLayout {
+                                                    width: 145px; spacing: 5px;
+                                                    HorizontalLayout {
+                                                        alignment: start;
+                                                        spacing: 6px;
+                                                        Text { text: Tr.mixed-port; font-size: 12px; font-weight: 500; color: Theme.slate; vertical-alignment: center; }
+                                                        VerticalLayout { alignment: center; InfoBadge { tip: Tr.tip-port; show-tip(t, x, y) => { root.display-tip(t, x, y); } hide-tip => { root.hint_text = ""; } } }
+                                                    }
+                                                    PillInput { text <=> root.mixed_port; font-fam: Theme.mono; placeholder: "2080"; edited => { root.save-settings(true); } }
+                                                }
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1; spacing: 5px;
+                                                    HorizontalLayout {
+                                                        alignment: start;
+                                                        spacing: 6px;
+                                                        Text { text: Tr.dns-label; font-size: 12px; font-weight: 500; color: Theme.slate; vertical-alignment: center; }
+                                                        VerticalLayout { alignment: center; InfoBadge { tip: Tr.tip-dns; show-tip(t, x, y) => { root.display-tip(t, x, y); } hide-tip => { root.hint_text = ""; } } }
+                                                    }
+                                                    SegSlide4 {
+                                                        opt0: "Cloudflare";
+                                                        opt1: "Google";
+                                                        opt2: "Quad9";
+                                                        opt3: Tr.dns-system;
+                                                        active: dns_preset;
+                                                        selected(i) => { dns_preset = i; root.save-settings(true); }
+                                                    }
+                                                }
+                                            }
+
+                                            Rectangle { height: 1px; background: Theme.border; }
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                HorizontalLayout {
+                                                    alignment: start;
+                                                    spacing: 8px;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        Text { text: Tr.allow-lan; font-size: 13px; font-weight: 500; color: Theme.ink; }
+                                                        Text { text: Tr.allow-lan-sub; font-size: 11.5px; color: Theme.steel; }
+                                                    }
+                                                    VerticalLayout { alignment: center; InfoBadge { tip: Tr.tip-lan; show-tip(t, x, y) => { root.display-tip(t, x, y); } hide-tip => { root.hint_text = ""; } } }
+                                                }
+                                                VerticalLayout { alignment: center; IosSwitch { checked <=> root.allow_lan; toggled => { root.save-settings(true); } } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border; }
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                HorizontalLayout {
+                                                    alignment: start;
+                                                    spacing: 8px;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        Text { text: Tr.autostart; font-size: 13px; font-weight: 500; color: Theme.ink; }
+                                                        Text { text: Tr.autostart-sub; font-size: 11.5px; color: Theme.steel; }
+                                                    }
+                                                    VerticalLayout { alignment: center; InfoBadge { tip: Tr.tip-autostart; show-tip(t, x, y) => { root.display-tip(t, x, y); } hide-tip => { root.hint_text = ""; } } }
+                                                }
+                                                VerticalLayout { alignment: center; IosSwitch { checked <=> root.autostart; toggled(v) => { root.toggle-autostart(v); } } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border; }
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                HorizontalLayout {
+                                                    alignment: start;
+                                                    spacing: 8px;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        Text { text: Tr.auto-connect; font-size: 13px; font-weight: 500; color: Theme.ink; }
+                                                        Text { text: Tr.auto-connect-sub; font-size: 11.5px; color: Theme.steel; }
+                                                    }
+                                                    VerticalLayout { alignment: center; InfoBadge { tip: Tr.tip-autoconnect; show-tip(t, x, y) => { root.display-tip(t, x, y); } hide-tip => { root.hint_text = ""; } } }
+                                                }
+                                                VerticalLayout { alignment: center; IosSwitch { checked <=> root.auto_connect; toggled => { root.save-settings(true); } } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border; }
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                HorizontalLayout {
+                                                    alignment: start;
+                                                    spacing: 8px;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        Text { text: Tr.start-min; font-size: 13px; font-weight: 500; color: Theme.ink; }
+                                                        Text { text: Tr.start-min-sub; font-size: 11.5px; color: Theme.steel; }
+                                                    }
+                                                    VerticalLayout { alignment: center; InfoBadge { tip: Tr.tip-minimized; show-tip(t, x, y) => { root.display-tip(t, x, y); } hide-tip => { root.hint_text = ""; } } }
+                                                }
+                                                VerticalLayout { alignment: center; IosSwitch { checked <=> root.start_minimized; toggled => { root.save-settings(true); } } }
+                                            }
+                                        }
+                                    }
+
+                                    Card {
+                                        VerticalLayout {
+                                            padding: 16px;
+                                            spacing: 10px;
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                HorizontalLayout {
+                                                    alignment: start;
+                                                    spacing: 8px;
+                                                    Text { text: Tr.core-telemetry; font-size: 14.5px; font-weight: 600; color: Theme.ink; vertical-alignment: center; }
+                                                    VerticalLayout { alignment: center; InfoBadge { tip: Tr.tip-core; show-tip(t, x, y) => { root.display-tip(t, x, y); } hide-tip => { root.hint_text = ""; } } }
+                                                }
+                                                Text { text: "v" + root.app_version + " · " + root.sys_info_line; font-size: 12px; font-weight: 500; color: Theme.slate; vertical-alignment: center; }
+                                            }
+                                            Text { text: root.core_path_info; font-family: Theme.mono; font-size: 11.5px; color: Theme.steel; overflow: elide; }
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                PillButton { label: Tr.btn-update-core; clicked => { root.install-core(); } }
+                                                PillButton { label: Tr.btn-update-app; clicked => { root.update-app(); } }
+                                                PillButton { label: Tr.btn-show-json; clicked => { root.preview-runtime-json(); } }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // --- TAB 4: LOGS ---
+                                if active_tab == 4 : VerticalLayout {
+                                    spacing: 12px;
+                                    HorizontalLayout {
+                                        height: 36px;
+                                        alignment: space-between;
+                                        Text { text: Tr.hdr-logs; height: 36px; font-size: 22px; font-weight: 700; color: Theme.ink; vertical-alignment: center; }
+                                        HorizontalLayout {
+                                            spacing: 10px;
+                                            Text { text: Tr.auto-scroll; height: 36px; font-size: 12px; color: Theme.slate; vertical-alignment: center; }
+                                            VerticalLayout { alignment: center; IosSwitch { checked <=> root.auto_scroll_logs; } }
+                                            VerticalLayout { alignment: center; PillButton { label: Tr.btn-clear; px: 12px; min-h: 30px; font-sz: 12px; clicked => { root.clear-logs(); } } }
+                                        }
+                                    }
+                                    Card {
+                                        VerticalLayout {
+                                            padding: 12px;
+                                            MonoBox {
+                                                text: root.logs_text;
+                                                read-only: true;
+                                                height: 460px;
+                                                placeholder: Tr.logs-ph;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- FRAMELESS RESIZE HANDLES ---
+        if !root.is_maximized : ResizeHandle {
+            x: 0px; y: 12px; width: 5px; height: parent.height - 24px; edge: 0;
+            mouse-cursor: ew-resize; drag-resize(e, dx, dy) => { root.resize-edge(e, dx, dy); }
+        }
+        if !root.is_maximized : ResizeHandle {
+            x: parent.width - 5px; y: 12px; width: 5px; height: parent.height - 24px; edge: 1;
+            mouse-cursor: ew-resize; drag-resize(e, dx, dy) => { root.resize-edge(e, dx, dy); }
+        }
+        if !root.is_maximized : ResizeHandle {
+            x: 12px; y: 0px; width: parent.width - 24px; height: 4px; edge: 2;
+            mouse-cursor: ns-resize; drag-resize(e, dx, dy) => { root.resize-edge(e, dx, dy); }
+        }
+        if !root.is_maximized : ResizeHandle {
+            x: 12px; y: parent.height - 5px; width: parent.width - 24px; height: 5px; edge: 3;
+            mouse-cursor: ns-resize; drag-resize(e, dx, dy) => { root.resize-edge(e, dx, dy); }
+        }
+        if !root.is_maximized : ResizeHandle {
+            x: 0px; y: 0px; width: 12px; height: 12px; edge: 4;
+            mouse-cursor: nwse-resize; drag-resize(e, dx, dy) => { root.resize-edge(e, dx, dy); }
+        }
+        if !root.is_maximized : ResizeHandle {
+            x: parent.width - 12px; y: 0px; width: 12px; height: 12px; edge: 5;
+            mouse-cursor: nesw-resize; drag-resize(e, dx, dy) => { root.resize-edge(e, dx, dy); }
+        }
+        if !root.is_maximized : ResizeHandle {
+            x: 0px; y: parent.height - 12px; width: 12px; height: 12px; edge: 6;
+            mouse-cursor: nesw-resize; drag-resize(e, dx, dy) => { root.resize-edge(e, dx, dy); }
+        }
+        if !root.is_maximized : ResizeHandle {
+            x: parent.width - 12px; y: parent.height - 12px; width: 12px; height: 12px; edge: 7;
+            mouse-cursor: nwse-resize; drag-resize(e, dx, dy) => { root.resize-edge(e, dx, dy); }
+        }
+    }
+
+    // --- FLOATING LIQUID GLASS INFO TOOLTIP ---
+    if hint_text != "" : Rectangle {
+        x: root.hint_x;
+        y: root.hint_y;
+        width: 264px;
+        height: tip_txt.preferred-height + 20px;
+        border-radius: 14px;
+        background: Theme.dark ? #1e1e26f2 : #fffffff4;
+        border-width: 1px;
+        border-color: Theme.glass-rim;
+        drop-shadow-color: #00000044;
+        drop-shadow-blur: 20px;
+        drop-shadow-offset-y: 6px;
+
+        tip_txt := Text {
+            x: 12px;
+            y: 10px;
+            width: parent.width - 24px;
+            text: root.hint_text;
+            font-size: 11.5px;
+            color: Theme.ink;
+            wrap: word-wrap;
+        }
+    }
+
+    // --- JSON PREVIEW OVERLAY ---
+    if show_json_modal : Rectangle {
+        background: #00000070;
+        TouchArea {}
+        Card {
+            width: min(parent.width - 60px, 640px);
+            height: min(parent.height - 60px, 500px);
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+                HorizontalLayout {
+                    padding-left: 6px; padding-right: 4px;
+                    alignment: space-between;
+                    Text { text: Tr.runtime-json-title; height: 30px; font-size: 15px; font-weight: 600; color: Theme.ink; vertical-alignment: center; }
+                    VerticalLayout { alignment: center; PillButton { label: Tr.btn-close; px: 12px; min-h: 28px; font-sz: 12px; clicked => { show_json_modal = false; } } }
+                }
+                MonoBox { text: root.preview_json; read-only: true; vertical-stretch: 1; }
+            }
+        }
+    }
+
+    // --- PROFILE EDIT OVERLAY ---
+    if show_edit_modal : Rectangle {
+        background: #00000070;
+        TouchArea {}
+        Card {
+            width: min(parent.width - 60px, 640px);
+            height: min(parent.height - 50px, 540px);
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: edit_id == "" ? Tr.new-profile : Tr.edit-profile; height: 30px; font-size: 15.5px; font-weight: 600; color: Theme.ink; vertical-alignment: center; }
+                    VerticalLayout { alignment: center; PillButton { label: Tr.btn-close; px: 12px; min-h: 28px; font-sz: 12px; clicked => { show_edit_modal = false; } } }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 2; spacing: 4px;
+                        Text { text: Tr.sub-name-ph; font-size: 11.5px; color: Theme.slate; }
+                        PillInput { text <=> root.edit_name; placeholder: "My Server"; }
+                    }
+                    if edit_kind != 2 : VerticalLayout {
+                        width: 150px;
+                        spacing: 4px;
+                        Text { text: "Format"; font-size: 11.5px; color: Theme.slate; }
+                        SegSlide2 {
+                            opt0: "Form";
+                            opt1: "JSON";
+                            active: edit_kind;
+                            selected(i) => { edit_kind = i; }
+                        }
+                    }
+                }
+
+                if edit_kind == 0 : edit_sv := CustomScrollView {
+                    vertical-stretch: 1;
+                    content-h: edit_inner.preferred-height;
+                    edit_inner := VerticalLayout {
+                        width: edit_sv.visible-w - 10px;
+                        height: max(self.preferred-height, edit_sv.visible-h);
+                        alignment: start;
+                        spacing: 10px;
+                        Rectangle {
+                            height: 32px; border-radius: 16px; background: Theme.control;
+                            HorizontalLayout {
+                                padding: 3px; spacing: 2px;
+                                SegOption { label: "VLESS"; active: edit_proto == 0; clicked => { edit_proto = 0; } }
+                                SegOption { label: "VMess"; active: edit_proto == 1; clicked => { edit_proto = 1; } }
+                                SegOption { label: "Trojan"; active: edit_proto == 2; clicked => { edit_proto = 2; } }
+                                SegOption { label: "SS"; active: edit_proto == 3; clicked => { edit_proto = 3; } }
+                                SegOption { label: "Hy2"; active: edit_proto == 4; clicked => { edit_proto = 4; } }
+                                SegOption { label: "TUIC"; active: edit_proto == 5; clicked => { edit_proto = 5; } }
+                                SegOption { label: "SOCKS"; active: edit_proto == 6; clicked => { edit_proto = 6; } }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout { horizontal-stretch: 2; spacing: 4px; Text { text: "Server"; font-size: 11.5px; color: Theme.slate; } PillInput { text <=> root.edit_server; font-fam: Theme.mono; placeholder: "example.com"; } }
+                            VerticalLayout { horizontal-stretch: 1; spacing: 4px; Text { text: "Port"; font-size: 11.5px; color: Theme.slate; } PillInput { text <=> root.edit_port; font-fam: Theme.mono; placeholder: "443"; } }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout { horizontal-stretch: 1; spacing: 4px; Text { text: "UUID / Login"; font-size: 11.5px; color: Theme.slate; } PillInput { text <=> root.edit_uuid; font-fam: Theme.mono; placeholder: "uuid"; } }
+                            VerticalLayout { horizontal-stretch: 1; spacing: 4px; Text { text: "Password"; font-size: 11.5px; color: Theme.slate; } PillInput { text <=> root.edit_password; font-fam: Theme.mono; placeholder: "password"; } }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout { horizontal-stretch: 1; spacing: 4px; Text { text: "Flow (VLESS) / Method (SS)"; font-size: 11.5px; color: Theme.slate; } PillInput { text <=> root.edit_flow_or_method; font-fam: Theme.mono; placeholder: "xtls-rprx-vision"; } }
+                            VerticalLayout { horizontal-stretch: 1; spacing: 4px; Text { text: "SNI"; font-size: 11.5px; color: Theme.slate; } PillInput { text <=> root.edit_sni; font-fam: Theme.mono; placeholder: "google.com"; } }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                Text { text: "Transport"; font-size: 11.5px; color: Theme.slate; }
+                                SegSlide4 {
+                                    opt0: "TCP";
+                                    opt1: "WS";
+                                    opt2: "gRPC";
+                                    opt3: "HTTPUp";
+                                    active: edit_transport;
+                                    selected(i) => { edit_transport = i; }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                Text { text: "TLS"; font-size: 11.5px; color: Theme.slate; }
+                                SegSlide3 {
+                                    opt0: "None";
+                                    opt1: "TLS";
+                                    opt2: "Reality";
+                                    active: edit_tls;
+                                    selected(i) => { edit_tls = i; }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout { horizontal-stretch: 1; spacing: 4px; Text { text: "Path (WS/gRPC)"; font-size: 11.5px; color: Theme.slate; } PillInput { text <=> root.edit_path; font-fam: Theme.mono; placeholder: "/ws"; } }
+                            VerticalLayout { horizontal-stretch: 1; spacing: 4px; Text { text: "Fingerprint"; font-size: 11.5px; color: Theme.slate; } PillInput { text <=> root.edit_fp; font-fam: Theme.mono; placeholder: "chrome"; } }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout { horizontal-stretch: 1; spacing: 4px; Text { text: "Reality Public Key"; font-size: 11.5px; color: Theme.slate; } PillInput { text <=> root.edit_pbk; font-fam: Theme.mono; placeholder: "pbk"; } }
+                            VerticalLayout { horizontal-stretch: 1; spacing: 4px; Text { text: "Reality Short ID"; font-size: 11.5px; color: Theme.slate; } PillInput { text <=> root.edit_sid; font-fam: Theme.mono; placeholder: "sid"; } }
+                        }
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text { text: "Allow insecure TLS"; height: 28px; font-size: 12.5px; color: Theme.slate; vertical-alignment: center; }
+                            VerticalLayout { alignment: center; IosSwitch { checked <=> root.edit_insecure; } }
+                        }
+                    }
+                }
+
+                if edit_kind != 0 : MonoBox {
+                    text <=> root.edit_raw_json;
+                    vertical-stretch: 1;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    PillButton { label: Tr.btn-cancel; clicked => { show_edit_modal = false; } }
+                    PillButton { label: Tr.btn-save; kind: 1; clicked => { root.save-edit-modal(); } }
+                }
+            }
+        }
+    }
+
+    // Floating Capsule Toast
+    if toast_text != "" : Rectangle {
+        y: parent.height - 52px;
+        x: (parent.width - self.width) / 2;
+        height: 34px;
+        width: toast_lbl.preferred-width + 30px;
+        border-radius: 17px;
+        background: #18181bee;
+        border-width: 1px;
+        border-color: #ffffff30;
+        drop-shadow-color: #00000044;
+        drop-shadow-blur: 14px;
+        drop-shadow-offset-y: 3px;
+        toast_lbl := Text {
+            text: root.toast_text;
+            color: #ffffff;
+            font-size: 12.5px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}

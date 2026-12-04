@@ -1,0 +1,39 @@
+[package]
+name = "singlite"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+base64 = "0.22"
+png = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+slint = { version = "1.19", default-features = false, features = ["std", "backend-default", "renderer-skia", "renderer-software", "accessibility", "compat-1-2"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+url = "2"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Networking_WinInet",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
