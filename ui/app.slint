@@ -122,7 +122,7 @@ global Tr {
     out property <string> btn-all: en ? "All" : "Все";
     out property <string> empty-profiles: en ? "No profiles yet. Open Profiles tab and paste a link or JSON." : "Нет профилей. Перейдите во вкладку «Профили» и вставьте ссылку или JSON.";
 
-    out property <string> btn-new-manual: en ? "+ Create manual" : "+ Создать вручную";
+    out property <string> btn-new-manual: en ? "Create manual" : "Создать вручную";
     out property <string> quick-import: en ? "Quick import (links, base64 or Xray / sing-box JSON)" : "Быстрый импорт (ссылки, base64 или JSON Xray / sing-box)";
     out property <string> import-ph: en ? "vless://... or JSON array" : "vless://... или JSON массив";
     out property <string> btn-import: en ? "Import" : "Импортировать";
@@ -143,13 +143,20 @@ global Tr {
     out property <string> rules-direct: en ? "Direct" : "Напрямую (Direct)";
     out property <string> rules-proxy: en ? "Proxy (VPN)" : "Через VPN (Proxy)";
     out property <string> rules-block: en ? "Block" : "Блокировать (Block)";
-    out property <string> apps-direct: en ? "Apps direct (Split Tunnel)" : "Приложения напрямую";
-    out property <string> apps-proxy: en ? "Apps via VPN" : "Приложения через VPN";
-    out property <string> apps-hint: en ? "One process name (.exe) or full path per line. App rules apply to all software in TUN mode." : "По одному имени процесса (.exe) или полному пути на строку. Для всех программ нужен режим TUN.";
+    out property <string> apps-tun-title: en ? "Applications (TUN mode)" : "Приложения (режим TUN)";
+    out property <string> tun-app-all: en ? "All apps" : "Все";
+    out property <string> tun-app-black: en ? "Blacklist" : "Чёрный список";
+    out property <string> tun-app-white: en ? "Whitelist" : "Белый список";
+    out property <string> apps-direct: en ? "Exclude apps (direct)" : "Исключить (напрямую)";
+    out property <string> apps-proxy: en ? "Only these apps via VPN" : "Только эти через VPN";
+    out property <string> apps-hint: en ? "One process name (.exe) or full path per line." : "По одному имени процесса (.exe) или полному пути на строку.";
+    out property <string> btn-pick-exe: en ? "Pick .exe…" : "Выбрать .exe…";
+    out property <string> ag-title: en ? "AdGuard DNS adblock" : "Автофильтр AdGuard DNS";
+    out property <string> ag-sync: en ? "Sync" : "Обновить";
     out property <string> hotkey-label: en ? "Global toggle hotkey" : "Глобальный хоткей VPN";
-    out property <string> hotkey-sub: en ? "Connect or disconnect from any app" : "Включение и отключение VPN из любого окна";
-    out property <string> hotkey-off: en ? "Off" : "Выкл";
-    out property <string> tip-hotkey: en ? "Registers a system-wide Windows hotkey via RegisterHotKey to toggle VPN." : "Регистрирует системную горячую клавишу Windows (RegisterHotKey) для переключения VPN.";
+    out property <string> hotkey-sub: en ? "Custom shortcut (empty disables)" : "Своя комбинация (пусто отключает)";
+    out property <string> btn-apply-hk: en ? "Apply" : "Применить";
+    out property <string> tip-hotkey: en ? "Registers a Windows hotkey (Ctrl, Alt, Shift, Win + A-Z, 0-9, F1-F12). Example: Ctrl+Alt+V." : "Системный хоткей Windows (Ctrl, Alt, Shift, Win + A-Z, 0-9, F1-F12). Пример: Ctrl+Alt+V.";
     out property <string> btn-save-apply: en ? "Save & apply" : "Сохранить и применить";
 
     out property <string> mixed-port: en ? "Mixed port" : "Mixed-порт";
@@ -552,6 +559,44 @@ component IosSwitch inherits Rectangle {
 }
 
 // SVG "i" info badge with Liquid Glass hover feedback
+component ExpandChevronBtn inherits Rectangle {
+    in property <bool> expanded: false;
+    callback clicked();
+
+    property <float> prog: expanded ? 1.0 : 0.0;
+    animate prog { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+    width: 28px;
+    height: 26px;
+    border-radius: 13px;
+    background: ta.has-hover ? Theme.row-hover : Theme.surface-solid;
+    border-width: 1px;
+    border-color: expanded ? Theme.accent-ring : Theme.glass-rim;
+
+    Path {
+        x: 7px;
+        y: 6px;
+        width: 14px;
+        height: 14px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 14;
+        viewbox-height: 14;
+        stroke: expanded ? Theme.accent : Theme.slate;
+        stroke-width: 1.8px;
+        MoveTo { x: 3; y: 5 + 4 * root.prog; }
+        LineTo { x: 7; y: 9 - 4 * root.prog; }
+        LineTo { x: 11; y: 5 + 4 * root.prog; }
+    }
+
+    ta := TouchArea {
+        accessible-role: button;
+        accessible-label: "Toggle nodes";
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component InfoBadge inherits Rectangle {
     in property <string> tip;
     callback show-tip(string, length, length);
@@ -957,11 +1002,8 @@ component ProfileRow inherits Rectangle {
                     alignment: center;
                     HorizontalLayout {
                         spacing: 6px;
-                        if item.is_group : PillButton {
-                            label: item.expanded ? "▴" : "▾";
-                            px: 9px;
-                            py: 4px;
-                            font-sz: 12px;
+                        if item.is_group : ExpandChevronBtn {
+                            expanded: item.expanded;
                             clicked => { root.toggle-expand-clicked(); }
                         }
                         if show-actions : PillButton { label: Tr.btn-ping; px: 10px; py: 4px; font-sz: 11.5px; clicked => { root.ping-clicked(); } }
@@ -1159,6 +1201,7 @@ export component MainWindow inherits Window {
 
     in-out property <bool> is_tun: false;
     in-out property <int> routing_mode: 0;
+    in-out property <int> tun_app_mode: 0;
     in-out property <int> sort_mode: 0;
 
     in-out property <string> stat_down: "0 KB/s";
@@ -1181,6 +1224,8 @@ export component MainWindow inherits Window {
     in-out property <string> block_rules;
     in-out property <string> direct_apps;
     in-out property <string> proxy_apps;
+    in-out property <bool> adguard_block: true;
+    in-out property <string> adguard_status: "";
 
     in-out property <string> mixed_port: "2080";
     in-out property <string> local_dns: "local";
@@ -1189,12 +1234,13 @@ export component MainWindow inherits Window {
     in-out property <bool> autostart: false;
     in-out property <bool> auto_connect: false;
     in-out property <bool> start_minimized: false;
-    in-out property <int> hotkey_mode: 1; // 0=off, 1=Ctrl+Alt+V, 2=Ctrl+Shift+V, 3=F9
+    in-out property <string> hotkey_text: "Ctrl+Alt+V";
 
     in-out property <string> logs_text;
     in-out property <bool> auto_scroll_logs: true;
 
     in-out property <string> toast_text;
+    in-out property <bool> toast_visible: false;
     in-out property <bool> show_json_modal: false;
     in-out property <string> preview_json;
 
@@ -1227,8 +1273,11 @@ export component MainWindow inherits Window {
     callback toggle-connect();
     callback set-proxy-mode(bool);
     callback set-routing-mode(int);
+    callback set-tun-app-mode(int);
     callback set-sort-mode(int);
-    callback set-hotkey-mode(int);
+    callback apply-hotkey();
+    callback pick-app-exe(int);
+    callback sync-adguard();
     callback refresh-ip();
     callback set-theme(bool);
     callback set-lang(bool);
@@ -1456,42 +1505,71 @@ export component MainWindow inherits Window {
                                         Text { text: Tr.hdr-overview; height: 36px; font-size: 22px; font-weight: 700; color: Theme.ink; vertical-alignment: center; }
                                     }
 
-                                    if !core_installed : Rectangle {
-                                        border-radius: 16px;
-                                        background: Theme.warn-bg;
-                                        border-width: 1px;
-                                        border-color: Theme.warn-border;
-                                        HorizontalLayout {
-                                            padding: 12px;
-                                            spacing: 10px;
-                                            alignment: space-between;
-                                            Text { text: Tr.core-missing; color: Theme.orange; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; min-width: 0; }
-                                            VerticalLayout { alignment: center; PillButton { label: Tr.btn-install; kind: 1; px: 12px; min-h: 28px; font-sz: 12px; clicked => { root.install-core(); } } }
-                                        }
-                                    }
+                                    VerticalLayout {
+                                        spacing: 0px;
 
-                                    if show_tun_admin : Rectangle {
-                                        border-radius: 16px;
-                                        background: Theme.warn-bg;
-                                        border-width: 1px;
-                                        border-color: Theme.warn-border;
-                                        HorizontalLayout {
-                                            padding: 12px;
-                                            spacing: 10px;
-                                            alignment: space-between;
-                                            Text { text: Tr.tun-admin; color: Theme.orange; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; min-width: 0; }
-                                            VerticalLayout { alignment: center; PillButton { label: Tr.btn-admin; px: 12px; min-h: 28px; font-sz: 12px; clicked => { root.elevate-app(); } } }
+                                        Rectangle {
+                                            clip: true;
+                                            height: !core_installed ? core_ban.preferred-height + 10px : 0px;
+                                            opacity: !core_installed ? 1.0 : 0.0;
+                                            animate height { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                            animate opacity { duration: 180ms; }
+                                            core_ban := Rectangle {
+                                                x: 0px; y: 0px; width: parent.width;
+                                                border-radius: 16px;
+                                                background: Theme.warn-bg;
+                                                border-width: 1px;
+                                                border-color: Theme.warn-border;
+                                                HorizontalLayout {
+                                                    padding: 12px;
+                                                    spacing: 10px;
+                                                    alignment: space-between;
+                                                    Text { text: Tr.core-missing; color: Theme.orange; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; min-width: 0; }
+                                                    VerticalLayout { alignment: center; PillButton { label: Tr.btn-install; kind: 1; px: 12px; min-h: 28px; font-sz: 12px; clicked => { root.install-core(); } } }
+                                                }
+                                            }
                                         }
-                                    }
 
-                                    if error_text != "" && !(show_tun_admin && error_text == "Для режима TUN требуются права администратора") : Rectangle {
-                                        border-radius: 16px;
-                                        background: Theme.red-soft;
-                                        border-width: 1px;
-                                        border-color: Theme.red;
-                                        HorizontalLayout {
-                                            padding: 12px;
-                                            Text { text: root.error_text; color: Theme.red-ink; font-family: Theme.mono; font-size: 12px; wrap: word-wrap; }
+                                        Rectangle {
+                                            clip: true;
+                                            height: show_tun_admin ? tun_ban.preferred-height + 10px : 0px;
+                                            opacity: show_tun_admin ? 1.0 : 0.0;
+                                            animate height { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                            animate opacity { duration: 180ms; }
+                                            tun_ban := Rectangle {
+                                                x: 0px; y: 0px; width: parent.width;
+                                                border-radius: 16px;
+                                                background: Theme.warn-bg;
+                                                border-width: 1px;
+                                                border-color: Theme.warn-border;
+                                                HorizontalLayout {
+                                                    padding: 12px;
+                                                    spacing: 10px;
+                                                    alignment: space-between;
+                                                    Text { text: Tr.tun-admin; color: Theme.orange; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; min-width: 0; }
+                                                    VerticalLayout { alignment: center; PillButton { label: Tr.btn-admin; px: 12px; min-h: 28px; font-sz: 12px; clicked => { root.elevate-app(); } } }
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            property <bool> show-err: error_text != "" && !(show_tun_admin && error_text == "Для режима TUN требуются права администратора");
+                                            clip: true;
+                                            height: show-err ? err_ban.preferred-height + 10px : 0px;
+                                            opacity: show-err ? 1.0 : 0.0;
+                                            animate height { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                            animate opacity { duration: 180ms; }
+                                            err_ban := Rectangle {
+                                                x: 0px; y: 0px; width: parent.width;
+                                                border-radius: 16px;
+                                                background: Theme.red-soft;
+                                                border-width: 1px;
+                                                border-color: Theme.red;
+                                                HorizontalLayout {
+                                                    padding: 12px;
+                                                    Text { text: root.error_text; color: Theme.red-ink; font-family: Theme.mono; font-size: 12px; wrap: word-wrap; }
+                                                }
+                                            }
                                         }
                                     }
 
@@ -1882,21 +1960,66 @@ export component MainWindow inherits Window {
                                                     MonoBox { text <=> root.block_rules; height: 170px; edited => { root.mark-routing-dirty(); } }
                                                 }
                                             }
-                                            Text { text: Tr.apps-hint; font-size: 12px; color: Theme.slate; }
+                                            Rectangle { height: 1px; background: Theme.border; }
                                             HorizontalLayout {
+                                                alignment: space-between;
                                                 spacing: 10px;
                                                 VerticalLayout {
-                                                    horizontal-stretch: 1; spacing: 5px;
-                                                    Text { text: Tr.apps-direct; font-size: 12px; font-weight: 600; color: Theme.slate; }
-                                                    MonoBox { text <=> root.direct_apps; height: 105px; placeholder: "steam.exe"; edited => { root.mark-routing-dirty(); } }
+                                                    alignment: center;
+                                                    Text { text: Tr.ag-title; font-size: 13px; font-weight: 600; color: Theme.ink; }
+                                                    Text { text: root.adguard_status; font-size: 11.5px; color: Theme.steel; }
                                                 }
-                                                VerticalLayout {
-                                                    horizontal-stretch: 1; spacing: 5px;
-                                                    Text { text: Tr.apps-proxy; font-size: 12px; font-weight: 600; color: Theme.slate; }
-                                                    MonoBox { text <=> root.proxy_apps; height: 105px; placeholder: "discord.exe"; edited => { root.mark-routing-dirty(); } }
+                                                HorizontalLayout {
+                                                    spacing: 8px;
+                                                    VerticalLayout { alignment: center; PillButton { label: Tr.ag-sync; px: 10px; min-h: 28px; font-sz: 11.5px; clicked => { root.sync-adguard(); } } }
+                                                    VerticalLayout { alignment: center; IosSwitch { checked <=> root.adguard_block; toggled => { root.save-settings(true); } } }
                                                 }
                                             }
                                             HorizontalLayout {
+                                                PillButton { label: Tr.btn-save-apply; kind: 1; clicked => { root.save-settings(false); } }
+                                            }
+                                        }
+                                    }
+
+                                    // Per-app Split Tunneling (only visible in TUN mode)
+                                    if root.is_tun : Card {
+                                        VerticalLayout {
+                                            padding: 12px;
+                                            spacing: 10px;
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                Text { text: Tr.apps-tun-title; height: 32px; font-size: 14.5px; font-weight: 600; color: Theme.ink; vertical-alignment: center; }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    SegSlide3 {
+                                                        opt0: Tr.tun-app-all;
+                                                        opt1: Tr.tun-app-black;
+                                                        opt2: Tr.tun-app-white;
+                                                        active: tun_app_mode;
+                                                        selected(i) => { root.set-tun-app-mode(i); }
+                                                    }
+                                                }
+                                            }
+                                            if tun_app_mode != 0 : Text { text: Tr.apps-hint; font-size: 12px; color: Theme.slate; }
+                                            if tun_app_mode == 1 : VerticalLayout {
+                                                spacing: 6px;
+                                                HorizontalLayout {
+                                                    alignment: space-between;
+                                                    Text { text: Tr.apps-direct; font-size: 12px; font-weight: 600; color: Theme.slate; vertical-alignment: center; }
+                                                    PillButton { label: Tr.btn-pick-exe; px: 10px; min-h: 26px; font-sz: 11.5px; clicked => { root.pick-app-exe(1); } }
+                                                }
+                                                MonoBox { text <=> root.direct_apps; height: 110px; placeholder: "steam.exe"; edited => { root.mark-routing-dirty(); } }
+                                            }
+                                            if tun_app_mode == 2 : VerticalLayout {
+                                                spacing: 6px;
+                                                HorizontalLayout {
+                                                    alignment: space-between;
+                                                    Text { text: Tr.apps-proxy; font-size: 12px; font-weight: 600; color: Theme.slate; vertical-alignment: center; }
+                                                    PillButton { label: Tr.btn-pick-exe; px: 10px; min-h: 26px; font-sz: 11.5px; clicked => { root.pick-app-exe(2); } }
+                                                }
+                                                MonoBox { text <=> root.proxy_apps; height: 110px; placeholder: "firefox.exe"; edited => { root.mark-routing-dirty(); } }
+                                            }
+                                            if tun_app_mode != 0 : HorizontalLayout {
                                                 PillButton { label: Tr.btn-save-apply; kind: 1; clicked => { root.save-settings(false); } }
                                             }
                                         }
@@ -2021,15 +2144,16 @@ export component MainWindow inherits Window {
                                                     }
                                                     VerticalLayout { alignment: center; InfoBadge { tip: Tr.tip-hotkey; show-tip(t, x, y) => { root.display-tip(t, x, y); } hide-tip => { root.hint_text = ""; } } }
                                                 }
-                                                VerticalLayout {
-                                                    alignment: center;
-                                                    SegSlide4 {
-                                                        opt0: Tr.hotkey-off;
-                                                        opt1: "Ctrl+Alt+V";
-                                                        opt2: "Ctrl+Shift+V";
-                                                        opt3: "F9";
-                                                        active: hotkey_mode;
-                                                        selected(i) => { root.set-hotkey-mode(i); }
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        width: 145px;
+                                                        PillInput { text <=> root.hotkey_text; font-fam: Theme.mono; placeholder: "Ctrl+Alt+V"; }
+                                                    }
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        PillButton { label: Tr.btn-apply-hk; px: 12px; min-h: 32px; font-sz: 12px; clicked => { root.apply-hotkey(); } }
                                                     }
                                                 }
                                             }
@@ -2130,11 +2254,13 @@ export component MainWindow inherits Window {
     }
 
     // --- FLOATING LIQUID GLASS INFO TOOLTIP ---
-    if hint_text != "" : Rectangle {
+    Rectangle {
+        visible: self.opacity > 0.01;
         x: root.hint_x;
-        y: root.hint_y;
+        y: root.hint_y + (hint_text != "" ? 0px : 6px);
         width: 264px;
         height: tip_txt.preferred-height + 20px;
+        opacity: hint_text != "" ? 1.0 : 0.0;
         border-radius: 14px;
         background: Theme.dark ? #1e1e26f2 : #fffffff4;
         border-width: 1px;
@@ -2142,6 +2268,9 @@ export component MainWindow inherits Window {
         drop-shadow-color: #00000044;
         drop-shadow-blur: 20px;
         drop-shadow-offset-y: 6px;
+
+        animate opacity { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate y { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
         tip_txt := Text {
             x: 12px;
@@ -2308,12 +2437,14 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Floating Capsule Toast
-    if toast_text != "" : Rectangle {
-        y: parent.height - 52px;
+    // Floating Capsule Toast with slide+fade animation
+    Rectangle {
+        visible: self.opacity > 0.01;
+        y: root.toast_visible ? parent.height - 52px : parent.height + 10px;
         x: (parent.width - self.width) / 2;
         height: 34px;
         width: toast_lbl.preferred-width + 30px;
+        opacity: root.toast_visible ? 1.0 : 0.0;
         border-radius: 17px;
         background: #18181bee;
         border-width: 1px;
@@ -2321,6 +2452,10 @@ export component MainWindow inherits Window {
         drop-shadow-color: #00000044;
         drop-shadow-blur: 14px;
         drop-shadow-offset-y: 3px;
+
+        animate y { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate opacity { duration: 200ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
         toast_lbl := Text {
             text: root.toast_text;
             color: #ffffff;

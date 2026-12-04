@@ -228,10 +228,10 @@ pub fn toggle_window_maximize(title_fallback: &str) -> bool {
     }
 }
 
-pub fn open_config_file_dialog() -> Option<PathBuf> {
+fn open_file_dialog(filter_str: &str, title_str: &str) -> Option<PathBuf> {
     let mut file_buf = vec![0u16; 1024];
-    let filter = to_wide("JSON / Text (*.json;*.txt)\0*.json;*.txt\0All Files (*.*)\0*.*\0");
-    let title = to_wide("Выберите файл конфигурации");
+    let filter = to_wide(filter_str);
+    let title = to_wide(title_str);
     unsafe {
         let mut ofn: OPENFILENAMEW = std::mem::zeroed();
         ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
@@ -251,11 +251,35 @@ pub fn open_config_file_dialog() -> Option<PathBuf> {
     None
 }
 
+pub fn open_config_file_dialog() -> Option<PathBuf> {
+    open_file_dialog(
+        "JSON / Text (*.json;*.txt)\0*.json;*.txt\0All Files (*.*)\0*.*\0",
+        "Выберите файл конфигурации",
+    )
+}
+
+pub fn open_exe_file_dialog() -> Option<PathBuf> {
+    open_file_dialog(
+        "Applications (*.exe)\0*.exe\0All Files (*.*)\0*.*\0",
+        "Выберите программу (.exe)",
+    )
+}
+
 pub fn relaunch_as_admin() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("exe path error: {e}"))?;
     let verb = to_wide("runas");
     let file = to_wide(&exe.to_string_lossy());
-    let res = unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), null(), null(), 1) };
+    let params = to_wide("--updated");
+    let res = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            params.as_ptr(),
+            null(),
+            1,
+        )
+    };
     if (res as usize) <= 32 {
         Err("Не удалось запросить права администратора (UAC отменён)".to_string())
     } else {

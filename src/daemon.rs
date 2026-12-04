@@ -1,11 +1,12 @@
 use crate::config::{
-    AppConfig, Profile, ProxyMode, RoutingMode, Subscription, daemon_info_path, data_dir,
-    has_active_rules, new_id, now_unix, parse_hotkey, runtime_core_config_path,
+    AppConfig, Profile, ProxyMode, RoutingMode, Subscription, TunAppMode, adguard_rules_path,
+    daemon_info_path, data_dir, has_active_rules, new_id, now_unix, parse_hotkey,
+    runtime_core_config_path,
 };
 use crate::parser::{ImportOutcome, import_text};
 use crate::singbox::{
-    build_runtime_config, core_version, find_core_binary, install_latest_core, pick_free_port,
-    tcp_ping, tcp_ping_nodes,
+    build_runtime_config, core_version, count_cached_adguard_domains, find_core_binary,
+    install_latest_core, pick_free_port, sync_adguard_blocklist, tcp_ping, tcp_ping_nodes,
 };
 use crate::win::{
     TrayHandler, TrayNotifier, TrayStatus, disable_system_proxy, enable_system_proxy,
@@ -89,24 +90,44 @@ pub struct Daemon {
     pub api_port: u16,
     pub api_token: String,
     core_cache: Mutex<Option<(PathBuf, Option<String>)>>,
+    adguard_count: Mutex<usize>,
 }
 
 impl Daemon {
     pub fn new(api_port: u16, api_token: String) -> Arc<Self> {
         restore_stale_proxy_if_needed();
         let config = AppConfig::load();
+        let auto_sync_ag = config.settings.adguard_block;
         let core_info = find_core_binary().map(|p| {
             let v = core_version(&p);
             (p, v)
         });
-        Arc::new(Self {
+        let ag_cnt = count_cached_adguard_domains();
+        let d = Arc::new(Self {
             config: Mutex::new(config),
             runtime: Mutex::new(RuntimeState::default()),
             tray: Mutex::new(None),
             api_port,
             api_token,
             core_cache: Mutex::new(core_info),
-        })
+            adguard_count: Mutex::new(ag_cnt),
+        });
+        if auto_sync_ag {
+            let need_sync = match fs::metadata(adguard_rules_path()).and_then(|m| m.modified()) {
+                Ok(t) => t.elapsed().map(|e| e.as_secs() > 86400).unwrap_or(true),
+                Err(_) => true,
+            };
+            if need_sync {
+                let d2 = Arc::clone(&d);
+                std::thread::spawn(move || {
+                    if let Ok(cnt) = sync_adguard_blocklist() {
+                        *d2.adguard_count.lock().unwrap() = cnt;
+                        d2.push_log(format!("[SingLite] AdGuard DNS: загружено {cnt} доменов"));
+                    }
+                });
+            }
+        }
+        d
     }
 
     pub fn set_tray(&self, notifier: TrayNotifier) {
@@ -225,6 +246,8 @@ impl Daemon {
         };
 
         if cfg_snapshot.settings.routing_mode == RoutingMode::Whitelist
+            && !(cfg_snapshot.settings.proxy_mode == ProxyMode::Tun
+                && cfg_snapshot.settings.tun_app_mode == TunAppMode::Whitelist)
             && !has_active_rules(&cfg_snapshot.settings.proxy_rules)
         {
             return self.fail_connect(
@@ -233,8 +256,18 @@ impl Daemon {
             );
         }
 
-        if cfg_snapshot.settings.proxy_mode == ProxyMode::Tun && !is_elevated() {
-            return self.fail_connect("Для режима TUN требуются права администратора".to_string());
+        if cfg_snapshot.settings.proxy_mode == ProxyMode::Tun {
+            if cfg_snapshot.settings.tun_app_mode == TunAppMode::Whitelist
+                && !has_active_rules(&cfg_snapshot.settings.proxy_apps)
+            {
+                return self.fail_connect(
+                    "Режим TUN (Белый список): добавьте хотя бы один .exe в «Приложения через VPN»."
+                        .to_string(),
+                );
+            }
+            if !is_elevated() {
+                return self.fail_connect("Для режима TUN требуются права администратора".to_string());
+            }
         }
 
         let clash_port = pick_free_port();
@@ -801,6 +834,7 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
             let core_info = daemon.core_cache.lock().unwrap().clone();
             let traffic = daemon.query_clash_traffic();
             let group_state = daemon.query_clash_group();
+            let adguard_count = *daemon.adguard_count.lock().unwrap();
             let daemon_ram_mb = process_memory_mb(std::process::id()).unwrap_or(0.0);
             let core_ram_mb = core_pid.and_then(process_memory_mb);
 
@@ -818,6 +852,7 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
                     "connected_since": connected_since,
                     "traffic": traffic,
                     "group_state": group_state,
+                    "adguard_count": adguard_count,
                     "config": cfg
                 })
                 .to_string(),
@@ -895,6 +930,7 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
                 let old = &cfg.settings;
                 let changed = old.proxy_mode != new_settings.proxy_mode
                     || old.routing_mode != new_settings.routing_mode
+                    || old.tun_app_mode != new_settings.tun_app_mode
                     || old.mixed_port != new_settings.mixed_port
                     || old.allow_lan != new_settings.allow_lan
                     || old.dns_preset != new_settings.dns_preset
@@ -903,7 +939,8 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
                     || old.proxy_rules != new_settings.proxy_rules
                     || old.block_rules != new_settings.block_rules
                     || old.direct_apps != new_settings.direct_apps
-                    || old.proxy_apps != new_settings.proxy_apps;
+                    || old.proxy_apps != new_settings.proxy_apps
+                    || old.adguard_block != new_settings.adguard_block;
                 cfg.settings = new_settings;
                 if let Err(e) = cfg.save() {
                     return (500, json!({"error": e}).to_string());
@@ -1228,24 +1265,41 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
                 Err(e) => (400, json!({"error": e}).to_string()),
             }
         }
-        ("POST", "/api/elevate") => {
-            daemon.shutdown();
-            match relaunch_as_admin() {
-                Ok(()) => {
-                    if let Ok(g) = daemon.tray.lock()
+        ("POST", "/api/elevate") => match relaunch_as_admin() {
+            Ok(()) => {
+                daemon.disconnect();
+                daemon.remove_daemon_info();
+                let d = Arc::clone(daemon);
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(80));
+                    d.shutdown();
+                    if let Ok(g) = d.tray.lock()
                         && let Some(n) = g.as_ref()
                     {
                         n.quit();
                     }
-                    std::thread::spawn(|| {
-                        std::thread::sleep(Duration::from_millis(200));
-                        std::process::exit(0);
-                    });
-                    (200, r#"{"ok":true}"#.to_string())
-                }
-                Err(e) => (400, json!({"error": e}).to_string()),
+                    std::process::exit(0);
+                });
+                (200, r#"{"ok":true}"#.to_string())
             }
-        }
+            Err(e) => (400, json!({"error": e}).to_string()),
+        },
+        ("POST", "/api/adguard/sync") => match sync_adguard_blocklist() {
+            Ok(cnt) => {
+                *daemon.adguard_count.lock().unwrap() = cnt;
+                daemon.push_log(format!("[SingLite] AdGuard DNS: загружено {cnt} доменов"));
+                let should_reload = {
+                    let st = daemon.runtime.lock().unwrap().state != ConnState::Disconnected;
+                    let ag = daemon.config.lock().unwrap().settings.adguard_block;
+                    st && ag
+                };
+                if should_reload {
+                    let _ = daemon.connect(None);
+                }
+                (200, json!({"ok": true, "count": cnt}).to_string())
+            }
+            Err(e) => (400, json!({"error": e}).to_string()),
+        },
         ("POST", "/api/show-ui") => {
             daemon.spawn_ui();
             (200, r#"{"ok":true}"#.to_string())

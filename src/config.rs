@@ -28,11 +28,20 @@ pub enum DnsPreset {
     Local,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TunAppMode {
+    All,
+    Blacklist,
+    Whitelist,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub proxy_mode: ProxyMode,
     pub routing_mode: RoutingMode,
+    pub tun_app_mode: TunAppMode,
     pub mixed_port: u16,
     pub allow_lan: bool,
     pub dns_preset: DnsPreset,
@@ -42,6 +51,7 @@ pub struct Settings {
     pub block_rules: Vec<String>,
     pub direct_apps: Vec<String>,
     pub proxy_apps: Vec<String>,
+    pub adguard_block: bool,
     pub autostart: bool,
     pub auto_connect: bool,
     pub start_minimized: bool,
@@ -56,6 +66,7 @@ impl Default for Settings {
         Self {
             proxy_mode: ProxyMode::SystemProxy,
             routing_mode: RoutingMode::SmartSplit,
+            tun_app_mode: TunAppMode::All,
             mixed_port: 2080,
             allow_lan: false,
             dns_preset: DnsPreset::Cloudflare,
@@ -65,6 +76,7 @@ impl Default for Settings {
             block_rules: Vec::new(),
             direct_apps: Vec::new(),
             proxy_apps: Vec::new(),
+            adguard_block: true,
             autostart: false,
             auto_connect: false,
             start_minimized: false,
@@ -258,6 +270,10 @@ pub fn runtime_core_config_path() -> PathBuf {
 
 pub fn daemon_info_path() -> PathBuf {
     data_dir().join("daemon.json")
+}
+
+pub fn adguard_rules_path() -> PathBuf {
+    data_dir().join("adguard_rules.json")
 }
 
 pub fn new_id(prefix: &str) -> String {

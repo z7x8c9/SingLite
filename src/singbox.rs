@@ -1,6 +1,6 @@
 use crate::config::{
     AppConfig, DnsPreset, NodeConfig, Profile, ProfileKind, Protocol, ProxyMode, RoutingMode,
-    Settings, TlsMode, Transport, data_dir, split_app_rules,
+    Settings, TlsMode, Transport, TunAppMode, adguard_rules_path, data_dir, split_app_rules,
 };
 use serde_json::{Map, Value, json};
 use std::fs;
@@ -81,10 +81,10 @@ fn generate_structured_config(
         inbounds.push(json!({
             "type": "tun",
             "tag": "tun-in",
-            "address": ["172.19.0.1/30"],
+            "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
             "auto_route": true,
-            "strict_route": true,
-            "stack": "system"
+            "strict_route": false,
+            "stack": "mixed"
         }));
     }
 
@@ -204,46 +204,82 @@ fn generate_structured_config(
         route_rules.push(Value::Object(obj));
     }
 
-    // Per-app split tunneling evaluated before domain rules
-    let (proxy_app_names, proxy_app_paths) = split_app_rules(&settings.proxy_apps);
-    let (direct_app_names, direct_app_paths) = split_app_rules(&settings.direct_apps);
-    if settings.routing_mode != RoutingMode::Global
-        && let Some(mut obj) = make_process_rule(&proxy_app_names, &proxy_app_paths)
-    {
-        obj.insert("outbound".to_string(), json!("proxy"));
-        route_rules.push(Value::Object(obj));
-    }
-    if settings.routing_mode != RoutingMode::Whitelist
-        && let Some(mut obj) = make_process_rule(&direct_app_names, &direct_app_paths)
-    {
-        obj.insert("outbound".to_string(), json!("direct"));
-        route_rules.push(Value::Object(obj));
-    }
-
-    match settings.routing_mode {
-        RoutingMode::SmartSplit => {
-            if let Some(mut obj) = make_match_rule(&proxy_domains, &proxy_ips) {
-                obj.insert("outbound".to_string(), json!("proxy"));
-                route_rules.push(Value::Object(obj));
-            }
-            if let Some(mut obj) = make_match_rule(&direct_domains, &direct_ips) {
-                obj.insert("outbound".to_string(), json!("direct"));
-                route_rules.push(Value::Object(obj));
-            }
-        }
-        RoutingMode::Global => {}
-        RoutingMode::Whitelist => {
-            if let Some(mut obj) = make_match_rule(&proxy_domains, &proxy_ips) {
-                obj.insert("outbound".to_string(), json!("proxy"));
-                route_rules.push(Value::Object(obj));
-            }
-        }
+    let mut rule_sets = Vec::new();
+    let ag_path = adguard_rules_path();
+    if settings.adguard_block && ag_path.is_file() {
+        rule_sets.push(json!({
+            "tag": "adguard-dns",
+            "type": "local",
+            "format": "source",
+            "path": ag_path.to_string_lossy()
+        }));
+        route_rules.push(json!({
+            "rule_set": "adguard-dns",
+            "action": "reject"
+        }));
     }
 
-    let route_final = match settings.routing_mode {
-        RoutingMode::Whitelist => "direct",
-        RoutingMode::SmartSplit | RoutingMode::Global => "proxy",
+    let is_tun = settings.proxy_mode == ProxyMode::Tun;
+    let tun_whitelist = is_tun && settings.tun_app_mode == TunAppMode::Whitelist;
+    if is_tun {
+        match settings.tun_app_mode {
+            TunAppMode::All => {}
+            TunAppMode::Blacklist => {
+                let (names, paths) = split_app_rules(&settings.direct_apps);
+                if let Some(mut obj) = make_process_rule(&names, &paths) {
+                    obj.insert("outbound".to_string(), json!("direct"));
+                    route_rules.push(Value::Object(obj));
+                }
+            }
+            TunAppMode::Whitelist => {
+                let (names, paths) = split_app_rules(&settings.proxy_apps);
+                if let Some(mut obj) = make_process_rule(&names, &paths) {
+                    obj.insert("outbound".to_string(), json!("proxy"));
+                    route_rules.push(Value::Object(obj));
+                }
+            }
+        }
+    }
+
+    if !tun_whitelist {
+        match settings.routing_mode {
+            RoutingMode::SmartSplit => {
+                if let Some(mut obj) = make_match_rule(&proxy_domains, &proxy_ips) {
+                    obj.insert("outbound".to_string(), json!("proxy"));
+                    route_rules.push(Value::Object(obj));
+                }
+                if let Some(mut obj) = make_match_rule(&direct_domains, &direct_ips) {
+                    obj.insert("outbound".to_string(), json!("direct"));
+                    route_rules.push(Value::Object(obj));
+                }
+            }
+            RoutingMode::Global => {}
+            RoutingMode::Whitelist => {
+                if let Some(mut obj) = make_match_rule(&proxy_domains, &proxy_ips) {
+                    obj.insert("outbound".to_string(), json!("proxy"));
+                    route_rules.push(Value::Object(obj));
+                }
+            }
+        }
+    }
+
+    let route_final = if tun_whitelist || settings.routing_mode == RoutingMode::Whitelist {
+        "direct"
+    } else {
+        "proxy"
     };
+
+    let mut route_obj = json!({
+        "rules": route_rules,
+        "final": route_final,
+        "auto_detect_interface": true,
+        "default_domain_resolver": "local-dns"
+    });
+    if !rule_sets.is_empty()
+        && let Some(m) = route_obj.as_object_mut()
+    {
+        m.insert("rule_set".to_string(), Value::Array(rule_sets));
+    }
 
     json!({
         "log": {
@@ -253,16 +289,12 @@ fn generate_structured_config(
         "dns": {
             "servers": dns_servers,
             "rules": dns_rules,
+            "strategy": "ipv4_only",
             "final": dns_final
         },
         "inbounds": inbounds,
         "outbounds": outbounds,
-        "route": {
-            "rules": route_rules,
-            "final": route_final,
-            "auto_detect_interface": true,
-            "default_domain_resolver": "local-dns"
-        },
+        "route": route_obj,
         "experimental": {
             "clash_api": {
                 "external_controller": format!("127.0.0.1:{clash_port}"),
@@ -646,6 +678,69 @@ pub fn tcp_ping_nodes(nodes: &[NodeConfig]) -> Vec<Option<u32>> {
     })
 }
 
+pub fn parse_adguard_filter_domains(raw: &str) -> Vec<String> {
+    raw.lines()
+        .filter_map(|line| {
+            let s = line.trim();
+            let rest = s.strip_prefix("||")?.strip_suffix('^')?;
+            if rest.is_empty()
+                || !rest.contains('.')
+                || !rest
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+            {
+                return None;
+            }
+            Some(rest.to_ascii_lowercase())
+        })
+        .collect()
+}
+
+pub fn count_cached_adguard_domains() -> usize {
+    let Ok(raw) = fs::read_to_string(adguard_rules_path()) else {
+        return 0;
+    };
+    serde_json::from_str::<Value>(&raw)
+        .ok()
+        .and_then(|v| v["rules"][0]["domain_suffix"].as_array().map(|a| a.len()))
+        .unwrap_or(0)
+}
+
+pub fn sync_adguard_blocklist() -> Result<usize, String> {
+    let agent = ureq::Agent::new_with_config(
+        ureq::config::Config::builder()
+            .timeout_global(Some(Duration::from_secs(25)))
+            .build(),
+    );
+    let body = agent
+        .get("https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt")
+        .header("User-Agent", "SingLite")
+        .call()
+        .map_err(|e| format!("Ошибка загрузки AdGuard DNS: {e}"))?
+        .body_mut()
+        .with_config()
+        .limit(24 * 1024 * 1024)
+        .read_to_string()
+        .map_err(|e| format!("Ошибка чтения AdGuard DNS: {e}"))?;
+
+    let domains = parse_adguard_filter_domains(&body);
+    if domains.is_empty() {
+        return Err("Список доменов AdGuard DNS пуст".to_string());
+    }
+    let count = domains.len();
+    let rs = json!({
+        "version": 2,
+        "rules": [{ "domain_suffix": domains }]
+    });
+    let serialized = serde_json::to_string(&rs).map_err(|e| format!("JSON error: {e}"))?;
+    let path = adguard_rules_path();
+    let _ = fs::create_dir_all(data_dir());
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serialized).map_err(|e| format!("Ошибка записи adguard_rules: {e}"))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("Ошибка сохранения adguard_rules: {e}"))?;
+    Ok(count)
+}
+
 fn ping_addr(host: &str, port: u16) -> Option<u32> {
     let addr = (host, port).to_socket_addrs().ok()?.next()?;
     let start = Instant::now();
@@ -734,6 +829,7 @@ mod tests {
     fn generates_process_split_tunnel_rules() {
         let mut app = AppConfig::default();
         app.settings.proxy_mode = ProxyMode::Tun;
+        app.settings.tun_app_mode = TunAppMode::Blacklist;
         app.settings.direct_apps = vec!["cs2.exe".to_string(), r"C:\Games\dota2.exe".to_string()];
         app.settings.proxy_apps = vec!["discord.exe".to_string()];
         let prof = parse_share_link(
@@ -742,10 +838,25 @@ mod tests {
         )
         .unwrap();
         let cfg = build_runtime_config(&app, &prof, 19090, "sec").unwrap();
+        assert_eq!(cfg["inbounds"][1]["stack"], "mixed");
+        assert_eq!(cfg["inbounds"][1]["strict_route"], false);
+        assert_eq!(cfg["route"]["final"], "proxy");
         let rules = cfg["route"]["rules"].as_array().unwrap();
-        assert!(rules.iter().any(|r| r["process_name"] == json!(["discord.exe"]) && r["outbound"] == "proxy"));
         assert!(rules.iter().any(|r| r["process_name"] == json!(["cs2.exe"])
             && r["process_path"] == json!([r"C:\Games\dota2.exe"])
             && r["outbound"] == "direct"));
+
+        app.settings.tun_app_mode = TunAppMode::Whitelist;
+        let cfg_wl = build_runtime_config(&app, &prof, 19090, "sec").unwrap();
+        assert_eq!(cfg_wl["route"]["final"], "direct");
+        let rules_wl = cfg_wl["route"]["rules"].as_array().unwrap();
+        assert!(rules_wl.iter().any(|r| r["process_name"] == json!(["discord.exe"]) && r["outbound"] == "proxy"));
+    }
+
+    #[test]
+    fn parses_adguard_dns_filter_rules() {
+        let raw = "! Title: AdGuard\n||doubleclick.net^\n||bad.example.com^$important\n||tracker-1.io^\n127.0.0.1 localhost\n";
+        let domains = parse_adguard_filter_domains(raw);
+        assert_eq!(domains, vec!["doubleclick.net", "tracker-1.io"]);
     }
 }

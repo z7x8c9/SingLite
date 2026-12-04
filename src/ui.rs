@@ -1,13 +1,13 @@
 use crate::config::{
     AppConfig, DnsPreset, NodeConfig, Profile, ProfileKind, Protocol, ProxyMode, RoutingMode,
-    Settings, TlsMode, Transport, data_dir,
+    Settings, TlsMode, Transport, TunAppMode, data_dir, parse_hotkey,
 };
 use crate::icon::{
     PadlockVariant, render_padlock_body_rgba, render_padlock_rgba, render_padlock_shackle_rgba,
 };
 use crate::win::{
     apply_padlock_window_icon_variant, apply_window_rounding, minimize_window,
-    open_config_file_dialog, toggle_window_maximize,
+    open_config_file_dialog, open_exe_file_dialog, toggle_window_maximize,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -44,6 +44,8 @@ struct ApiStatus {
     traffic: ApiTraffic,
     #[serde(default)]
     group_state: Option<ApiGroupState>,
+    #[serde(default)]
+    adguard_count: usize,
     config: AppConfig,
 }
 
@@ -449,11 +451,12 @@ thread_local! {
 
 fn show_toast(ui: &MainWindow, msg: &str) {
     ui.set_toast_text(msg.into());
+    ui.set_toast_visible(true);
     let weak = ui.as_weak();
     let t = Timer::default();
     t.start(TimerMode::SingleShot, Duration::from_millis(2600), move || {
         if let Some(u) = weak.upgrade() {
-            u.set_toast_text("".into());
+            u.set_toast_visible(false);
         }
     });
     TOAST_TIMER.with(|slot| *slot.borrow_mut() = Some(t));
@@ -754,7 +757,7 @@ fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
                         None
                     };
                     let auto_sub = match live_idx.and_then(|i| nodes.get(i)) {
-                        Some(n) if sel_idx.is_none() => format!("-> {} · {}:{}", describe_node_parts(n).0, n.server, n.port),
+                        Some(n) if sel_idx.is_none() => format!("{} · {}:{}", describe_node_parts(n).0, n.server, n.port),
                         _ => if en { "Fastest node (urltest)".to_string() } else { "Автовыбор (urltest)".to_string() },
                     };
                     node_items.push(GroupNodeItem {
@@ -851,6 +854,28 @@ fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
         ui.set_block_rules(s.block_rules.join("\n").into());
         ui.set_direct_apps(s.direct_apps.join("\n").into());
         ui.set_proxy_apps(s.proxy_apps.join("\n").into());
+        ui.set_tun_app_mode(match s.tun_app_mode {
+            TunAppMode::All => 0,
+            TunAppMode::Blacklist => 1,
+            TunAppMode::Whitelist => 2,
+        });
+        ui.set_adguard_block(s.adguard_block);
+        ui.set_adguard_status(
+            if !s.adguard_block {
+                if en { "Disabled".into() } else { "Отключён".into() }
+            } else if st.adguard_count > 0 {
+                if en {
+                    format!("Active: {} domains", st.adguard_count)
+                } else {
+                    format!("Активен: {} доменов", st.adguard_count)
+                }
+            } else if en {
+                "Not downloaded yet".into()
+            } else {
+                "База не загружена".into()
+            }
+            .into(),
+        );
         ui.set_mixed_port(s.mixed_port.to_string().into());
         ui.set_local_dns(s.local_dns.clone().into());
         ui.set_dns_preset(match s.dns_preset {
@@ -863,12 +888,7 @@ fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
         ui.set_autostart(s.autostart);
         ui.set_auto_connect(s.auto_connect);
         ui.set_start_minimized(s.start_minimized);
-        ui.set_hotkey_mode(match s.hotkey.as_str() {
-            "Ctrl+Alt+V" => 1,
-            "Ctrl+Shift+V" => 2,
-            "F9" => 3,
-            _ => 0,
-        });
+        ui.set_hotkey_text(s.hotkey.clone().into());
     }
 }
 
@@ -886,17 +906,21 @@ fn collect_settings_from_ui(ui: &MainWindow, base: &Settings) -> Settings {
         2 => RoutingMode::Whitelist,
         _ => RoutingMode::SmartSplit,
     };
+    next.tun_app_mode = match ui.get_tun_app_mode() {
+        1 => TunAppMode::Blacklist,
+        2 => TunAppMode::Whitelist,
+        _ => TunAppMode::All,
+    };
     next.direct_rules = parse_lines(ui.get_direct_rules());
     next.proxy_rules = parse_lines(ui.get_proxy_rules());
     next.block_rules = parse_lines(ui.get_block_rules());
     next.direct_apps = parse_lines(ui.get_direct_apps());
     next.proxy_apps = parse_lines(ui.get_proxy_apps());
-    next.hotkey = match ui.get_hotkey_mode() {
-        1 => "Ctrl+Alt+V".to_string(),
-        2 => "Ctrl+Shift+V".to_string(),
-        3 => "F9".to_string(),
-        _ => String::new(),
-    };
+    next.adguard_block = ui.get_adguard_block();
+    let hk = ui.get_hotkey_text().trim().to_string();
+    if hk.is_empty() || parse_hotkey(&hk).is_some() {
+        next.hotkey = hk;
+    }
     next.mixed_port = ui.get_mixed_port().trim().parse::<u16>().unwrap_or(2080);
     next.dns_preset = match ui.get_dns_preset() {
         1 => DnsPreset::Google,
@@ -1058,7 +1082,10 @@ pub fn run_ui_window() -> Result<(), String> {
         let weak = ui.as_weak();
         ui.on_set_proxy_mode(move |tun| {
             if let Some(u) = weak.upgrade() {
+                u.set_is_tun(tun);
                 u.set_error_text("".into());
+                let is_adm = sh.last_status.lock().unwrap().as_ref().is_some_and(|s| s.is_admin);
+                u.set_show_tun_admin(tun && !is_adm);
             }
             let sh2 = Arc::clone(&sh);
             let w2 = weak.clone();
@@ -1174,20 +1201,128 @@ pub fn run_ui_window() -> Result<(), String> {
         let f = save_settings_impl.clone();
         let sh = Arc::clone(&shared);
         let weak = ui.as_weak();
-        ui.on_set_hotkey_mode(move |m| {
+        ui.on_set_tun_app_mode(move |m| {
             if let Some(u) = weak.upgrade() {
-                u.set_hotkey_mode(m);
-                let hk = match m {
-                    1 => "Ctrl+Alt+V",
-                    2 => "Ctrl+Shift+V",
-                    3 => "F9",
-                    _ => "",
-                };
+                u.set_tun_app_mode(m);
                 if let Some(st) = sh.last_status.lock().unwrap().as_mut() {
-                    st.config.settings.hotkey = hk.to_string();
+                    st.config.settings.tun_app_mode = match m {
+                        1 => TunAppMode::Blacklist,
+                        2 => TunAppMode::Whitelist,
+                        _ => TunAppMode::All,
+                    };
                 }
             }
             f(true);
+        });
+    }
+    {
+        let f = save_settings_impl.clone();
+        let weak = ui.as_weak();
+        ui.on_pick_app_exe(move |target_list| {
+            let Some(path) = open_exe_file_dialog() else {
+                return;
+            };
+            let exe_name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if exe_name.is_empty() {
+                return;
+            }
+            if let Some(u) = weak.upgrade() {
+                let append_unique = |existing: slint::SharedString| -> String {
+                    let mut lines: Vec<String> = existing
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    if !lines.iter().any(|l| l.eq_ignore_ascii_case(&exe_name)) {
+                        lines.push(exe_name.clone());
+                    }
+                    lines.join("\n")
+                };
+                if target_list == 1 {
+                    let updated = append_unique(u.get_direct_apps());
+                    u.set_direct_apps(updated.into());
+                } else {
+                    let updated = append_unique(u.get_proxy_apps());
+                    u.set_proxy_apps(updated.into());
+                }
+            }
+            f(true);
+        });
+    }
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_sync_adguard(move || {
+            if let Some(u) = weak.upgrade() {
+                let en = u.get_en_lang();
+                show_toast(&u, if en { "Updating AdGuard DNS filter…" } else { "Обновление AdGuard DNS…" });
+            }
+            let sh2 = Arc::clone(&sh);
+            let w2 = weak.clone();
+            std::thread::spawn(move || {
+                let res = sh2.api_post("/api/adguard/sync", &json!({}));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = w2.upgrade() {
+                        let en = u.get_en_lang();
+                        match res {
+                            Ok(v) => {
+                                let cnt = v.get("count").and_then(|x| x.as_u64()).unwrap_or(0);
+                                show_toast(
+                                    &u,
+                                    &if en {
+                                        format!("AdGuard DNS updated: {cnt} domains")
+                                    } else {
+                                        format!("AdGuard DNS обновлён: {cnt} доменов")
+                                    },
+                                );
+                                refresh_async(&sh2, w2, false);
+                            }
+                            Err(e) => show_toast(&u, &e),
+                        }
+                    }
+                });
+            });
+        });
+    }
+    {
+        let f = save_settings_impl.clone();
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_apply_hotkey(move || {
+            let Some(u) = weak.upgrade() else { return };
+            let en = u.get_en_lang();
+            let hk = u.get_hotkey_text().trim().to_string();
+            if !hk.is_empty() && parse_hotkey(&hk).is_none() {
+                show_toast(
+                    &u,
+                    if en {
+                        "Invalid format. Example: Ctrl+Alt+V"
+                    } else {
+                        "Неверный формат. Пример: Ctrl+Alt+V"
+                    },
+                );
+                return;
+            }
+            if let Some(st) = sh.last_status.lock().unwrap().as_mut() {
+                st.config.settings.hotkey = hk.clone();
+            }
+            f(true);
+            show_toast(
+                &u,
+                &if hk.is_empty() {
+                    if en { "Global hotkey disabled".into() } else { "Глобальный хоткей выключен".into() }
+                } else if en {
+                    format!("Hotkey set: {hk}")
+                } else {
+                    format!("Хоткей установлен: {hk}")
+                },
+            );
         });
     }
     {
