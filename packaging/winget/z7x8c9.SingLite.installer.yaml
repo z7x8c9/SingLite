@@ -6,6 +6,6 @@ Commands:
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/z7x8c9/SingLite/releases/download/v0.1.2/singlite.exe
-    InstallerSha256: UPDATE_AFTER_RELEASE_FROM_SINGLITE_EXE_SHA256
+    InstallerSha256: A4F4BF813525191C76ACDBA607D521A889E2DF582337B9E8337FF2B2AF74D7B8
 ManifestType: installer
 ManifestVersion: 1.6.0

@@ -6,6 +6,7 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/z7x8c9/SingLite/releases/download/v0.1.2/singlite.exe",
+      "hash": "a4f4bf813525191c76acdba607d521a889e2df582337b9e8337ff2b2af74d7b8",
       "bin": "singlite.exe"
     }
   },
