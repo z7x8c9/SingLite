@@ -88,9 +88,41 @@ fn main() {
         let rc_path = out.join("singlite.rc");
         let res_path = out.join("singlite.res");
 
+        let ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.1".to_string());
+        let mut parts = ver
+            .split('.')
+            .map(|p| p.parse::<u16>().unwrap_or(0))
+            .collect::<Vec<_>>();
+        while parts.len() < 4 {
+            parts.push(0);
+        }
+        let ver_commas = format!("{},{},{},{}", parts[0], parts[1], parts[2], parts[3]);
+        let rc_src = format!(
+            "1 ICON \"singlite.ico\"\n\
+             1 VERSIONINFO\n\
+             FILEVERSION {ver_commas}\n\
+             PRODUCTVERSION {ver_commas}\n\
+             BEGIN\n\
+               BLOCK \"StringFileInfo\"\n\
+               BEGIN\n\
+                 BLOCK \"040904B0\"\n\
+                 BEGIN\n\
+                   VALUE \"FileDescription\", \"SingLite VPN Client\"\n\
+                   VALUE \"FileVersion\", \"{ver}\"\n\
+                   VALUE \"ProductName\", \"SingLite\"\n\
+                   VALUE \"ProductVersion\", \"{ver}\"\n\
+                   VALUE \"OriginalFilename\", \"singlite.exe\"\n\
+                 END\n\
+               END\n\
+               BLOCK \"VarFileInfo\"\n\
+               BEGIN\n\
+                 VALUE \"Translation\", 0x0409, 1200\n\
+               END\n\
+             END\n"
+        );
         let ico_bytes = build_ico_bytes(&[16, 32, 48]);
         if fs::write(&ico_path, ico_bytes).is_ok()
-            && fs::write(&rc_path, "1 ICON \"singlite.ico\"\n").is_ok()
+            && fs::write(&rc_path, rc_src).is_ok()
             && Command::new(rc_exe)
                 .current_dir(&out)
                 .args(["/nologo", "/fo"])

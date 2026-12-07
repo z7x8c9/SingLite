@@ -59,6 +59,11 @@ pub struct Settings {
     pub sort_mode: String,
     pub lang: String,
     pub hotkey: String,
+    pub ui_style: String,
+    pub geosite_rules: Vec<String>,
+    pub kill_switch: bool,
+    pub sub_auto_update_hours: u32,
+    pub uri_handler: bool,
 }
 
 impl Default for Settings {
@@ -84,6 +89,11 @@ impl Default for Settings {
             sort_mode: "default".to_string(),
             lang: "ru".to_string(),
             hotkey: "Ctrl+Alt+V".to_string(),
+            ui_style: "ios".to_string(),
+            geosite_rules: Vec::new(),
+            kill_switch: false,
+            sub_auto_update_hours: 12,
+            uri_handler: false,
         }
     }
 }
@@ -98,6 +108,7 @@ pub enum Protocol {
     Hysteria2,
     Tuic,
     Socks,
+    Wireguard,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -144,6 +155,20 @@ pub struct NodeConfig {
     pub congestion_control: String,
     pub up_mbps: Option<u32>,
     pub down_mbps: Option<u32>,
+    pub local_address: Vec<String>,
+    pub mtu: Option<u32>,
+    pub reserved: Vec<u8>,
+    pub peer_public_key: String,
+    pub preshared_key: String,
+    pub amnezia_jc: Option<u16>,
+    pub amnezia_jmin: Option<u16>,
+    pub amnezia_jmax: Option<u16>,
+    pub amnezia_s1: Option<u16>,
+    pub amnezia_s2: Option<u16>,
+    pub amnezia_h1: Option<u32>,
+    pub amnezia_h2: Option<u32>,
+    pub amnezia_h3: Option<u32>,
+    pub amnezia_h4: Option<u32>,
 }
 
 impl Default for NodeConfig {
@@ -172,6 +197,20 @@ impl Default for NodeConfig {
             congestion_control: "bbr".to_string(),
             up_mbps: None,
             down_mbps: None,
+            local_address: Vec::new(),
+            mtu: None,
+            reserved: Vec::new(),
+            peer_public_key: String::new(),
+            preshared_key: String::new(),
+            amnezia_jc: None,
+            amnezia_jmin: None,
+            amnezia_jmax: None,
+            amnezia_s1: None,
+            amnezia_s2: None,
+            amnezia_h1: None,
+            amnezia_h2: None,
+            amnezia_h3: None,
+            amnezia_h4: None,
         }
     }
 }
@@ -202,6 +241,18 @@ pub struct Subscription {
     pub url: String,
     #[serde(default)]
     pub updated_at: Option<u64>,
+    #[serde(default)]
+    pub upload_bytes: Option<u64>,
+    #[serde(default)]
+    pub download_bytes: Option<u64>,
+    #[serde(default)]
+    pub total_bytes: Option<u64>,
+    #[serde(default)]
+    pub expire_ts: Option<u64>,
+    #[serde(default)]
+    pub update_interval_hours: Option<u32>,
+    #[serde(default)]
+    pub web_page_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -274,6 +325,18 @@ pub fn daemon_info_path() -> PathBuf {
 
 pub fn adguard_rules_path() -> PathBuf {
     data_dir().join("adguard_rules.json")
+}
+
+pub fn rulesets_dir() -> PathBuf {
+    data_dir().join("rulesets")
+}
+
+pub fn themes_dir() -> PathBuf {
+    data_dir().join("themes")
+}
+
+pub fn crash_log_path() -> PathBuf {
+    data_dir().join("crash.log")
 }
 
 pub fn new_id(prefix: &str) -> String {

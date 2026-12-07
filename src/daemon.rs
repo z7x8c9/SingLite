@@ -3,15 +3,20 @@ use crate::config::{
     daemon_info_path, data_dir, has_active_rules, new_id, now_unix, parse_hotkey,
     runtime_core_config_path,
 };
-use crate::parser::{ImportOutcome, import_text};
+use crate::parser::{
+    DeepLinkAction, ImportOutcome, SubHeaderMeta, import_text, parse_deep_link,
+    parse_subscription_headers,
+};
 use crate::singbox::{
     build_runtime_config, core_version, count_cached_adguard_domains, find_core_binary,
-    install_latest_core, pick_free_port, sync_adguard_blocklist, tcp_ping, tcp_ping_nodes,
+    install_latest_core, pick_free_port, preset_tags_for_key, query_clash_connections,
+    ruleset_path, run_network_diagnostics, sync_adguard_blocklist, sync_selected_rulesets,
+    tcp_ping, tcp_ping_nodes,
 };
 use crate::win::{
     TrayHandler, TrayNotifier, TrayStatus, disable_system_proxy, enable_system_proxy,
     focus_ui_window, is_elevated, process_memory_mb, relaunch_as_admin,
-    restore_stale_proxy_if_needed, set_autostart,
+    restore_stale_proxy_if_needed, set_autostart, set_tun_kill_switch_block, set_uri_handler,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -96,8 +101,13 @@ pub struct Daemon {
 impl Daemon {
     pub fn new(api_port: u16, api_token: String) -> Arc<Self> {
         restore_stale_proxy_if_needed();
+        set_tun_kill_switch_block(false);
         let config = AppConfig::load();
         let auto_sync_ag = config.settings.adguard_block;
+        let auto_sync_rs = config.settings.geosite_rules.clone();
+        if config.settings.autostart {
+            let _ = set_autostart(true);
+        }
         let core_info = find_core_binary().map(|p| {
             let v = core_version(&p);
             (p, v)
@@ -127,6 +137,56 @@ impl Daemon {
                 });
             }
         }
+        if !auto_sync_rs.is_empty() {
+            let missing: Vec<String> = auto_sync_rs
+                .into_iter()
+                .filter(|k| {
+                    preset_tags_for_key(k)
+                        .iter()
+                        .any(|(tag, _)| !ruleset_path(tag).is_file())
+                })
+                .collect();
+            if !missing.is_empty() {
+                std::thread::spawn(move || {
+                    let _ = sync_selected_rulesets(&missing);
+                });
+            }
+        }
+        // Background subscription auto-updater
+        let d_sub = Arc::clone(&d);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(900));
+                let due: Vec<(String, String)> = {
+                    let cfg = d_sub.config.lock().unwrap();
+                    let default_h = cfg.settings.sub_auto_update_hours;
+                    let now = now_unix();
+                    cfg.subscriptions
+                        .iter()
+                        .filter_map(|s| {
+                            let hours = s.update_interval_hours.unwrap_or(default_h);
+                            if hours == 0 {
+                                return None;
+                            }
+                            let age_s = now.saturating_sub(s.updated_at.unwrap_or(0));
+                            if age_s >= (hours as u64) * 3600 {
+                                Some((s.id.clone(), s.url.clone()))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                };
+                for (sub_id, url) in due {
+                    if let Ok((out, meta)) = fetch_subscription_profiles(&url, &sub_id) {
+                        let mut cfg = d_sub.config.lock().unwrap();
+                        apply_subscription_update(&mut cfg, &sub_id, out, meta);
+                        let _ = cfg.save();
+                        d_sub.push_log(format!("[SingLite] Подписка {sub_id} обновлена автоматически"));
+                    }
+                }
+            }
+        });
         d
     }
 
@@ -268,6 +328,21 @@ impl Daemon {
             if !is_elevated() {
                 return self.fail_connect("Для режима TUN требуются права администратора".to_string());
             }
+        }
+
+        let missing_rs: Vec<String> = cfg_snapshot
+            .settings
+            .geosite_rules
+            .iter()
+            .filter(|k| {
+                preset_tags_for_key(k)
+                    .iter()
+                    .any(|(tag, _)| !ruleset_path(tag).is_file())
+            })
+            .cloned()
+            .collect();
+        if !missing_rs.is_empty() {
+            let _ = sync_selected_rulesets(&missing_rs);
         }
 
         let clash_port = pick_free_port();
@@ -444,6 +519,18 @@ impl Daemon {
                 };
                 if exited {
                     disable_system_proxy();
+                    let ks_err = {
+                        let cfg = watcher.config.lock().unwrap();
+                        cfg.settings.proxy_mode == ProxyMode::Tun && cfg.settings.kill_switch
+                    };
+                    if ks_err {
+                        set_tun_kill_switch_block(true);
+                        let mut rt = watcher.runtime.lock().unwrap();
+                        rt.error = Some(
+                            "Kill Switch: ядро остановилось, трафик заблокирован (нажмите Отключить)"
+                                .to_string(),
+                        );
+                    }
                     watcher.refresh_tray();
                     break;
                 }
@@ -454,6 +541,7 @@ impl Daemon {
     }
 
     pub fn disconnect(&self) {
+        set_tun_kill_switch_block(false);
         let child_to_kill = {
             let mut rt = self.runtime.lock().unwrap();
             let ch = rt.child.take();
@@ -731,6 +819,81 @@ pub fn notify_existing_instance_to_show_ui() -> bool {
     post_local_api(info.port, &info.token, "/api/show-ui", "{}").is_ok()
 }
 
+pub fn notify_existing_instance_deeplink(uri: &str) -> bool {
+    let Ok(raw) = fs::read_to_string(daemon_info_path()) else {
+        return false;
+    };
+    let Ok(info) = serde_json::from_str::<DaemonInfo>(&raw) else {
+        return false;
+    };
+    let ok = post_local_api(
+        info.port,
+        &info.token,
+        "/api/deeplink",
+        &json!({ "uri": uri }).to_string(),
+    )
+    .is_ok();
+    let _ = post_local_api(info.port, &info.token, "/api/show-ui", "{}");
+    ok
+}
+
+pub fn apply_deeplink_on_daemon(daemon: &Arc<Daemon>, uri: &str) -> Result<String, String> {
+    let p = std::path::Path::new(uri);
+    if p.is_file() {
+        let txt = fs::read_to_string(p).map_err(|e| format!("Ошибка чтения файла: {e}"))?;
+        let out = import_text(&txt, None)?;
+        let count = out.profiles.len();
+        let mut cfg = daemon.config.lock().unwrap();
+        let first_id = out.profiles.first().map(|pr| pr.id.clone());
+        cfg.profiles.extend(out.profiles);
+        if cfg.active_profile_id.is_none() {
+            cfg.active_profile_id = first_id;
+        }
+        let _ = cfg.save();
+        return Ok(format!("Импортировано из файла: {count}"));
+    }
+    match parse_deep_link(uri)? {
+        DeepLinkAction::ImportSubscription { url, name } => {
+            let sub_id = new_id("sub");
+            let (out, meta) = fetch_subscription_profiles(&url, &sub_id)?;
+            let count = out.profiles.len();
+            let sub_name = pick_sub_name(&name, meta.title.as_deref(), &url);
+            let mut cfg = daemon.config.lock().unwrap();
+            let first_id = out.profiles.first().map(|pr| pr.id.clone());
+            cfg.subscriptions.push(Subscription {
+                id: sub_id,
+                name: sub_name.clone(),
+                url,
+                updated_at: Some(now_unix()),
+                upload_bytes: meta.upload_bytes,
+                download_bytes: meta.download_bytes,
+                total_bytes: meta.total_bytes,
+                expire_ts: meta.expire_ts,
+                update_interval_hours: meta.update_interval_hours,
+                web_page_url: meta.web_page_url,
+            });
+            cfg.profiles.extend(out.profiles);
+            if cfg.active_profile_id.is_none() {
+                cfg.active_profile_id = first_id;
+            }
+            let _ = cfg.save();
+            Ok(format!("Подписка «{sub_name}»: {count}"))
+        }
+        DeepLinkAction::ImportText(text) => {
+            let out = import_text(&text, None)?;
+            let count = out.profiles.len();
+            let mut cfg = daemon.config.lock().unwrap();
+            let first_id = out.profiles.first().map(|pr| pr.id.clone());
+            cfg.profiles.extend(out.profiles);
+            if cfg.active_profile_id.is_none() {
+                cfg.active_profile_id = first_id;
+            }
+            let _ = cfg.save();
+            Ok(format!("Импортировано профилей: {count}"))
+        }
+    }
+}
+
 pub fn start_http_server(daemon: Arc<Daemon>, listener: TcpListener) {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -922,7 +1085,9 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
                 return (400, json!({"error": "Некорректные настройки"}).to_string());
             };
             let autostart_res = set_autostart(new_settings.autostart);
+            let uri_handler_res = set_uri_handler(new_settings.uri_handler);
             let new_hotkey = new_settings.hotkey.clone();
+            let new_geosite = new_settings.geosite_rules.clone();
             let was_connected =
                 daemon.runtime.lock().unwrap().state != ConnState::Disconnected;
             let core_changed = {
@@ -940,7 +1105,9 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
                     || old.block_rules != new_settings.block_rules
                     || old.direct_apps != new_settings.direct_apps
                     || old.proxy_apps != new_settings.proxy_apps
-                    || old.adguard_block != new_settings.adguard_block;
+                    || old.adguard_block != new_settings.adguard_block
+                    || old.geosite_rules != new_settings.geosite_rules
+                    || old.kill_switch != new_settings.kill_switch;
                 cfg.settings = new_settings;
                 if let Err(e) = cfg.save() {
                     return (500, json!({"error": e}).to_string());
@@ -950,9 +1117,24 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
             if core_changed {
                 daemon.runtime.lock().unwrap().error = None;
             }
+            if !new_geosite.is_empty() {
+                let missing: Vec<String> = new_geosite
+                    .into_iter()
+                    .filter(|k| {
+                        preset_tags_for_key(k)
+                            .iter()
+                            .any(|(tag, _)| !ruleset_path(tag).is_file())
+                    })
+                    .collect();
+                if !missing.is_empty() {
+                    std::thread::spawn(move || {
+                        let _ = sync_selected_rulesets(&missing);
+                    });
+                }
+            }
             daemon.refresh_hotkey(&new_hotkey);
             daemon.refresh_tray();
-            if let Err(e) = autostart_res {
+            if let Err(e) = autostart_res.and(uri_handler_res) {
                 return (400, json!({"error": e}).to_string());
             }
             if was_connected && core_changed && let Err(e) = daemon.connect(None) {
@@ -1129,16 +1311,9 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
             }
             let sub_id = new_id("sub");
             match fetch_subscription_profiles(url, &sub_id) {
-                Ok(out) => {
+                Ok((out, meta)) => {
                     let count = out.profiles.len();
-                    let sub_name = if name.is_empty() {
-                        url::Url::parse(url)
-                            .ok()
-                            .and_then(|u| u.host_str().map(str::to_string))
-                            .unwrap_or_else(|| "Подписка".to_string())
-                    } else {
-                        name.to_string()
-                    };
+                    let sub_name = pick_sub_name(name, meta.title.as_deref(), url);
                     let mut cfg = daemon.config.lock().unwrap();
                     let first_id = out.profiles.first().map(|p| p.id.clone());
                     cfg.subscriptions.push(Subscription {
@@ -1146,6 +1321,12 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
                         name: sub_name,
                         url: url.to_string(),
                         updated_at: Some(now_unix()),
+                        upload_bytes: meta.upload_bytes,
+                        download_bytes: meta.download_bytes,
+                        total_bytes: meta.total_bytes,
+                        expire_ts: meta.expire_ts,
+                        update_interval_hours: meta.update_interval_hours,
+                        web_page_url: meta.web_page_url,
                     });
                     cfg.profiles.extend(out.profiles);
                     if cfg.active_profile_id.is_none() {
@@ -1173,23 +1354,13 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
                 return (404, json!({"error": "Подписка не найдена"}).to_string());
             };
             match fetch_subscription_profiles(&url, &sub_id) {
-                Ok(out) => {
+                Ok((out, meta)) => {
                     let count = out.profiles.len();
+                    let skipped = out.skipped;
                     let mut cfg = daemon.config.lock().unwrap();
-                    cfg.profiles
-                        .retain(|p| p.subscription_id.as_deref() != Some(sub_id.as_str()));
-                    let first_id = out.profiles.first().map(|p| p.id.clone());
-                    cfg.profiles.extend(out.profiles);
-                    if let Some(sub) = cfg.subscriptions.iter_mut().find(|s| s.id == sub_id) {
-                        sub.updated_at = Some(now_unix());
-                    }
-                    if cfg.active_profile_id.as_ref().is_some_and(|aid| {
-                        !cfg.profiles.iter().any(|p| &p.id == aid)
-                    }) {
-                        cfg.active_profile_id = first_id;
-                    }
+                    apply_subscription_update(&mut cfg, &sub_id, out, meta);
                     let _ = cfg.save();
-                    (200, json!({"ok": true, "count": count, "skipped": out.skipped}).to_string())
+                    (200, json!({"ok": true, "count": count, "skipped": skipped}).to_string())
                 }
                 Err(e) => (400, json!({"error": e}).to_string()),
             }
@@ -1312,6 +1483,56 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
             Ok(v) => (200, v.to_string()),
             Err(e) => (400, json!({"error": e}).to_string()),
         },
+        ("GET", "/api/connections") => {
+            let (port, secret) = {
+                let rt = daemon.runtime.lock().unwrap();
+                (rt.clash_port, rt.clash_secret.clone())
+            };
+            if port == 0 {
+                (200, json!({"connections": []}).to_string())
+            } else {
+                match query_clash_connections(port, &secret) {
+                    Ok(v) => (200, v.to_string()),
+                    Err(_) => (200, json!({"connections": []}).to_string()),
+                }
+            }
+        }
+        ("POST", "/api/diagnostics") => {
+            let (active_profile, core_path, core_ver) = {
+                let cfg = daemon.config.lock().unwrap();
+                let core = daemon.core_cache.lock().unwrap();
+                let (cp, cv) = match core.as_ref() {
+                    Some((p, v)) => (Some(p.clone()), v.clone()),
+                    None => (None, None),
+                };
+                (cfg.active_profile().cloned(), cp, cv)
+            };
+            let v = run_network_diagnostics(
+                active_profile.as_ref(),
+                is_elevated(),
+                core_path.as_deref(),
+                core_ver.as_deref(),
+            );
+            (200, v.to_string())
+        }
+        ("POST", "/api/rulesets/sync") => {
+            let keys = {
+                let cfg = daemon.config.lock().unwrap();
+                cfg.settings.geosite_rules.clone()
+            };
+            match sync_selected_rulesets(&keys) {
+                Ok(cnt) => (200, json!({"ok": true, "count": cnt}).to_string()),
+                Err(e) => (400, json!({"error": e}).to_string()),
+            }
+        }
+        ("POST", "/api/deeplink") => {
+            let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            let uri = v.get("uri").and_then(|x| x.as_str()).unwrap_or("");
+            match apply_deeplink_on_daemon(daemon, uri) {
+                Ok(msg) => (200, json!({"ok": true, "message": msg}).to_string()),
+                Err(e) => (400, json!({"error": e}).to_string()),
+            }
+        }
         ("POST", "/api/quit") => {
             daemon.disconnect();
             daemon.remove_daemon_info();
@@ -1332,24 +1553,98 @@ fn route_api(daemon: &Arc<Daemon>, method: &str, path: &str, body: &str) -> (u16
     }
 }
 
-fn fetch_subscription_profiles(url: &str, sub_id: &str) -> Result<ImportOutcome, String> {
+fn pick_sub_name(explicit: &str, header_title: Option<&str>, url: &str) -> String {
+    if !explicit.trim().is_empty() {
+        return explicit.trim().to_string();
+    }
+    if let Some(t) = header_title.map(str::trim).filter(|s| !s.is_empty()) {
+        return t.to_string();
+    }
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_else(|| "Подписка".to_string())
+}
+
+fn apply_subscription_update(
+    cfg: &mut AppConfig,
+    sub_id: &str,
+    out: ImportOutcome,
+    meta: SubHeaderMeta,
+) {
+    cfg.profiles
+        .retain(|p| p.subscription_id.as_deref() != Some(sub_id));
+    let first_id = out.profiles.first().map(|p| p.id.clone());
+    cfg.profiles.extend(out.profiles);
+    if let Some(sub) = cfg.subscriptions.iter_mut().find(|s| s.id == sub_id) {
+        sub.updated_at = Some(now_unix());
+        if let Some(t) = meta.title {
+            sub.name = t;
+        }
+        if meta.upload_bytes.is_some() {
+            sub.upload_bytes = meta.upload_bytes;
+        }
+        if meta.download_bytes.is_some() {
+            sub.download_bytes = meta.download_bytes;
+        }
+        if meta.total_bytes.is_some() {
+            sub.total_bytes = meta.total_bytes;
+        }
+        if meta.expire_ts.is_some() {
+            sub.expire_ts = meta.expire_ts;
+        }
+        if meta.update_interval_hours.is_some() {
+            sub.update_interval_hours = meta.update_interval_hours;
+        }
+        if meta.web_page_url.is_some() {
+            sub.web_page_url = meta.web_page_url;
+        }
+    }
+    if cfg
+        .active_profile_id
+        .as_ref()
+        .is_some_and(|aid| !cfg.profiles.iter().any(|p| &p.id == aid))
+    {
+        cfg.active_profile_id = first_id;
+    }
+}
+
+fn fetch_subscription_profiles(url: &str, sub_id: &str) -> Result<(ImportOutcome, SubHeaderMeta), String> {
     let agent = ureq::Agent::new_with_config(
         ureq::config::Config::builder()
             .timeout_global(Some(Duration::from_secs(20)))
             .build(),
     );
-    let body = agent
+    let mut resp = agent
         .get(url)
         .header("User-Agent", "sing-box")
         .call()
-        .map_err(|e| format!("Ошибка загрузки подписки: {e}"))?
+        .map_err(|e| format!("Ошибка загрузки подписки: {e}"))?;
+
+    let hdr = |name: &str| -> Option<String> {
+        resp.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    let meta = parse_subscription_headers(
+        hdr("subscription-userinfo").as_deref(),
+        hdr("profile-title").as_deref(),
+        hdr("profile-update-interval").as_deref(),
+        hdr("profile-web-page-url")
+            .or_else(|| hdr("support-url"))
+            .as_deref(),
+    );
+
+    let body = resp
         .body_mut()
         .with_config()
         .limit(8 * 1024 * 1024)
         .read_to_string()
         .map_err(|e| format!("Ошибка чтения подписки: {e}"))?;
 
-    import_text(&body, Some(sub_id))
+    let outcome = import_text(&body, Some(sub_id))?;
+    Ok((outcome, meta))
 }
 
 fn query_external_ip(daemon: &Arc<Daemon>) -> Result<Value, String> {

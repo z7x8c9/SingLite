@@ -27,19 +27,26 @@ jobs:
       - name: Build release
         run: cargo build --release --locked
 
-      - name: Stage binary
+      - name: Stage binary and SHA256
         shell: pwsh
-        run: Copy-Item target\release\singlite.exe singlite.exe -Force
+        run: |
+          Copy-Item target\release\singlite.exe singlite.exe -Force
+          $hash = (Get-FileHash singlite.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  singlite.exe" | Set-Content singlite.exe.sha256 -Encoding Ascii
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: singlite-windows-amd64
-          path: singlite.exe
+          path: |
+            singlite.exe
+            singlite.exe.sha256
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: singlite.exe
+          files: |
+            singlite.exe
+            singlite.exe.sha256
           generate_release_notes: true

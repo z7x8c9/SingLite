@@ -29,26 +29,48 @@ export struct SubItem {
     id: string,
     name: string,
     url: string,
+    meta: string,
+    interval: string,
+}
+
+export struct ConnItem {
+    process: string,
+    host: string,
+    chain: string,
+    traffic: string,
+}
+
+export struct CustomThemeItem {
+    id: string,
+    name: string,
+    author: string,
 }
 
 global Theme {
     in-out property <bool> dark: false;
+    in-out property <bool> minimal: false;
 
     out property <string> mono: "JetBrains Mono";
+    out property <length> r-card: minimal ? 6px : 22px;
+    out property <length> r-row: minimal ? 5px : 10px;
+    out property <length> r-ctl: minimal ? 5px : 16px;
+    out property <length> r-pill: minimal ? 4px : 13px;
 
-    out property <color> bg: dark ? #08080c : #eef0f6;
-    out property <color> surface: dark ? #15151ae2 : #ffffffdc;
+    out property <color> bg: minimal ? (dark ? #0e0e12 : #f4f5f7) : (dark ? #08080c : #eef0f6);
+    out property <color> surface: minimal ? (dark ? #16161b : #ffffff) : (dark ? #15151ae2 : #ffffffdc);
     out property <color> surface-solid: dark ? #17171c : #ffffff;
-    out property <color> surface-sub: dark ? #222229d4 : #ebedf4d8;
-    out property <color> sidebar: dark ? #101015ea : #f8f9fce8;
-    out property <color> control: dark ? #222229d8 : #e3e5eed8;
+    out property <color> surface-sub: minimal ? (dark ? #1e1e25 : #f8f9fb) : (dark ? #222229d4 : #ebedf4d8);
+    out property <color> sidebar: minimal ? (dark ? #121217 : #f0f2f5) : (dark ? #101015ea : #f8f9fce8);
+    out property <color> control: minimal ? (dark ? #1e1e25 : #e9ecef) : (dark ? #222229d8 : #e3e5eed8);
     out property <color> row-hover: dark ? #2c2c35e0 : #e8eaf3eb;
     out property <color> border: dark ? #2e2e38 : #d6d9e5;
-    out property <brush> glass-rim: dark
-        ? @linear-gradient(155deg, #ffffff36 0%, #ffffff12 42%, #ffffff06 100%)
-        : @linear-gradient(155deg, #fffffffa 0%, #d8dceae0 55%, #c9cedfb0 100%);
+    out property <brush> glass-rim: minimal
+        ? border
+        : dark
+            ? @linear-gradient(155deg, #ffffff36 0%, #ffffff12 42%, #ffffff06 100%)
+            : @linear-gradient(155deg, #fffffffa 0%, #d8dceae0 55%, #c9cedfb0 100%);
     out property <color> glass-sheen: dark ? #ffffff18 : #ffffffcc;
-    out property <color> glass-shadow: dark ? #00000050 : #141c3416;
+    out property <color> glass-shadow: minimal ? transparent : (dark ? #00000050 : #141c3416);
 
     out property <color> ink: dark ? #f5f5f7 : #16161a;
     out property <color> slate: dark ? #a4a4b0 : #52525e;
@@ -57,9 +79,11 @@ global Theme {
     // Warm Yellow / Gold Liquid Glass accent
     out property <color> accent: dark ? #ffd014 : #ffbe00;
     out property <color> accent-top: dark ? #ffe45e : #ffd43b;
-    out property <brush> accent-glass: dark
-        ? @linear-gradient(180deg, #ffe359 0%, #ffc800 100%)
-        : @linear-gradient(180deg, #ffd43b 0%, #ffba00 100%);
+    out property <brush> accent-glass: minimal
+        ? accent
+        : dark
+            ? @linear-gradient(180deg, #ffe359 0%, #ffc800 100%)
+            : @linear-gradient(180deg, #ffd43b 0%, #ffba00 100%);
     out property <color> accent-hover: dark ? #ffe252 : #f2b200;
     out property <color> accent-ink: #16161a;
     out property <color> accent-soft: dark ? #312708d8 : #fff6d4e6;
@@ -123,10 +147,14 @@ global Tr {
     out property <string> empty-profiles: en ? "No profiles yet. Open Profiles tab and paste a link or JSON." : "Нет профилей. Перейдите во вкладку «Профили» и вставьте ссылку или JSON.";
 
     out property <string> btn-new-manual: en ? "Create manual" : "Создать вручную";
-    out property <string> quick-import: en ? "Quick import (links, base64 or Xray / sing-box JSON)" : "Быстрый импорт (ссылки, base64 или JSON Xray / sing-box)";
-    out property <string> import-ph: en ? "vless://... or JSON array" : "vless://... или JSON массив";
+    out property <string> quick-import: en ? "Quick import (links, base64, .conf or JSON)" : "Быстрый импорт (ссылки, base64, .conf или JSON)";
+    out property <string> import-ph: en ? "vless://..., WireGuard [Interface] or JSON" : "vless://..., WireGuard .conf или JSON";
     out property <string> btn-import: en ? "Import" : "Импортировать";
-    out property <string> btn-from-file: en ? "Load .json file" : "Загрузить .json файл";
+    out property <string> btn-from-file: en ? "Load .json/.conf" : "Загрузить .json/.conf";
+    out property <string> btn-from-clip: en ? "Clipboard / QR" : "Из буфера / QR";
+    out property <string> btn-screen-qr: en ? "Scan screen QR" : "QR с экрана";
+    out property <string> btn-qr: "QR";
+    out property <string> btn-copy: en ? "Copy" : "Копировать";
     out property <string> subs: en ? "Subscriptions" : "Подписки";
     out property <string> sub-name-ph: en ? "Name" : "Название";
     out property <string> btn-add: en ? "Add" : "Добавить";
@@ -162,8 +190,8 @@ global Tr {
     out property <string> dns-system: en ? "System" : "Системный";
     out property <string> allow-lan: en ? "Allow LAN connections" : "Разрешить подключения из LAN";
     out property <string> allow-lan-sub: en ? "Listen on 0.0.0.0 instead of 127.0.0.1" : "Слушать 0.0.0.0 вместо 127.0.0.1";
-    out property <string> autostart: en ? "Launch with Windows" : "Запускать с системой";
-    out property <string> autostart-sub: en ? "Start in system tray on sign-in" : "Автозапуск в трее при входе в Windows";
+    out property <string> autostart: en ? "Launch with Windows (tray)" : "Запускать с системой (в трее)";
+    out property <string> autostart-sub: en ? "Starts minimized to tray on Windows sign-in (--minimized)" : "Старт в трее при входе в Windows с флагом --minimized";
     out property <string> auto-connect: en ? "Auto-connect on start" : "Автоподключение при запуске";
     out property <string> auto-connect-sub: en ? "Connect to last active server automatically" : "Подключаться к последнему выбранному серверу";
     out property <string> start-min: en ? "Start minimized to tray" : "Запускать свёрнутым в трей";
@@ -204,6 +232,37 @@ global Tr {
     out property <string> tip-apps-tun: en ? "Splits traffic by Windows process in TUN mode. Enter one .exe process name or full executable path per line." : "Разделение трафика по программам в режиме TUN. По одному имени процесса (.exe) или полному пути на строку.";
     out property <string> warn-whitelist-empty: en ? "Whitelist is active with zero Proxy rules. All traffic uses direct." : "В режиме «Список» не заданы правила «Через VPN». Трафик идёт напрямую.";
     out property <string> btn-fix-smart: en ? "Switch to Smart" : "Включить «Умный»";
+
+    out property <string> presets-title: en ? "Rule-set presets (.srs)" : "Готовые пресеты правил (.srs)";
+    out property <string> presets-sync: en ? "Sync .srs" : "Обновить базы";
+    out property <string> tip-presets: en ? "Downloads official SagerNet binary rule-sets (.srs) to data/rulesets and applies them automatically." : "Загружает бинарные базы SagerNet (.srs) в data/rulesets и применяет правила маршрутизации без ручного ввода доменов.";
+    out property <string> preset-ru: en ? "RU direct" : "РФ напрямую";
+    out property <string> preset-ads: en ? "Block ads" : "Блок рекламы";
+    out property <string> preset-yt: en ? "YouTube VPN" : "YouTube (VPN)";
+    out property <string> preset-dc: en ? "Discord VPN" : "Discord (VPN)";
+    out property <string> preset-ai: en ? "OpenAI VPN" : "OpenAI (VPN)";
+
+    out property <string> style-label: en ? "Interface style" : "Стиль интерфейса";
+    out property <string> style-ios: en ? "iOS Glass" : "iOS стиль";
+    out property <string> style-min: en ? "Minimalist" : "Минимализм";
+    out property <string> style-custom: en ? "Custom" : "Кастомная";
+    out property <string> tip-style: en ? "Choose built-in iOS Glass, flat Minimalist, or a custom Slint UI folder from data/themes." : "Выберите встроенный стиль iOS, плоский минимализм или полностью кастомный интерфейс Slint из data/themes.";
+    out property <string> btn-themes-dir: en ? "Themes folder" : "Папка тем";
+    out property <string> btn-reload-ui: en ? "Apply / Reload UI" : "Применить UI";
+    out property <string> kill-switch: en ? "Kill Switch (TUN)" : "Kill Switch (режим TUN)";
+    out property <string> kill-switch-sub: en ? "Blocks non-LAN traffic if sing-box crashes in TUN mode" : "Блокирует утечку трафика при аварийном падении ядра в TUN";
+    out property <string> tip-kill-switch: en ? "Creates a temporary Windows Firewall rule on unexpected TUN core exit. Press Disconnect to clear." : "При обрыве TUN включает правило брандмауэра от утечки реального IP. Нажатие «Отключить» снимает блокировку.";
+    out property <string> uri-assoc: en ? "Handle VPN links (singlite://, vless://)" : "Открывать VPN-ссылки (singlite://, vless://)";
+    out property <string> uri-assoc-sub: en ? "Registers HKCU protocol handlers for one-click panel import" : "Регистрация обработчиков ссылок Windows для импорта с сайтов";
+    out property <string> tip-uri-assoc: en ? "Supports singlite://, vless://, happ://, hiddify:// and v2raytun:// deep-links from browsers." : "Перехватывает singlite://, vless://, happ://, hiddify:// и v2raytun:// из браузера в 1 клик.";
+    out property <string> sub-auto: en ? "Auto-update subscriptions (hours)" : "Автообновление подписок (ч)";
+
+    out property <string> logs-tab-log: en ? "Logs" : "Логи";
+    out property <string> logs-tab-conn: en ? "Connections" : "Соединения";
+    out property <string> logs-tab-diag: en ? "Diagnostics" : "Диагностика";
+    out property <string> btn-refresh: en ? "Refresh" : "Обновить";
+    out property <string> btn-run-diag: en ? "Run check" : "Проверить сеть";
+    out property <string> share-qr-title: en ? "Share profile" : "Поделиться профилем";
 }
 
 component CustomScrollView inherits Rectangle {
@@ -288,16 +347,16 @@ component PillButton inherits Rectangle {
 
     height: max(min-h, py * 2 + font-sz + 4px);
     min-width: txt.preferred-width + px * 2;
-    border-radius: self.height / 2;
+    border-radius: Theme.minimal ? 6px : self.height / 2;
     background: !enabled ? Theme.control
         : kind == 1 ? (ta.has-hover ? Theme.accent-hover : Theme.accent)
         : kind == 2 ? (ta.has-hover ? #ff3b3038 : Theme.red-soft)
         : (ta.has-hover ? Theme.row-hover : Theme.surface-sub);
-    border-width: kind == 1 ? 1px : (kind == 0 ? 1px : 1px);
-    border-color: kind == 1 ? #ffffff55 : (kind == 2 ? #ff453a44 : Theme.glass-rim);
-    drop-shadow-color: kind == 1 ? #ffbe0030 : transparent;
-    drop-shadow-blur: kind == 1 ? (ta.has-hover ? 14px : 8px) : 0px;
-    drop-shadow-offset-y: kind == 1 ? 2px : 0px;
+    border-width: 1px;
+    border-color: Theme.minimal ? (kind == 1 ? Theme.accent : (kind == 2 ? Theme.red-ink : Theme.border)) : (kind == 1 ? #ffffff55 : (kind == 2 ? #ff453a44 : Theme.glass-rim));
+    drop-shadow-color: Theme.minimal ? transparent : (kind == 1 ? #ffbe0030 : transparent);
+    drop-shadow-blur: Theme.minimal ? 0px : (kind == 1 ? (ta.has-hover ? 14px : 8px) : 0px);
+    drop-shadow-offset-y: Theme.minimal ? 0px : (kind == 1 ? 2px : 0px);
     opacity: enabled ? (ta.pressed ? 0.84 : 1.0) : 0.45;
 
     animate opacity { duration: 120ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -335,7 +394,7 @@ component SegSlide2 inherits Rectangle {
     height: 32px;
     min-width: base-slot * 2 + pad * 2;
     preferred-width: base-slot * 2 + pad * 2;
-    border-radius: 16px;
+    border-radius: Theme.r-ctl;
     background: Theme.control;
     border-width: 1px;
     border-color: Theme.glass-rim;
@@ -345,12 +404,12 @@ component SegSlide2 inherits Rectangle {
         y: root.pad;
         width: root.slot-w;
         height: parent.height - root.pad * 2;
-        border-radius: 13px;
+        border-radius: Theme.r-pill;
         background: Theme.accent-glass;
-        border-width: 1px;
+        border-width: Theme.minimal ? 0px : 1px;
         border-color: #ffffff52;
-        drop-shadow-color: #ffbe0028;
-        drop-shadow-blur: 8px;
+        drop-shadow-color: Theme.minimal ? transparent : #ffbe0028;
+        drop-shadow-blur: Theme.minimal ? 0px : 8px;
         drop-shadow-offset-y: 1px;
 
         animate x { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -389,7 +448,7 @@ component SegSlide3 inherits Rectangle {
     height: 32px;
     min-width: base-slot * 3 + pad * 2;
     preferred-width: base-slot * 3 + pad * 2;
-    border-radius: 16px;
+    border-radius: Theme.r-ctl;
     background: Theme.control;
     border-width: 1px;
     border-color: Theme.glass-rim;
@@ -399,12 +458,12 @@ component SegSlide3 inherits Rectangle {
         y: root.pad;
         width: root.slot-w;
         height: parent.height - root.pad * 2;
-        border-radius: 13px;
+        border-radius: Theme.r-pill;
         background: Theme.accent-glass;
-        border-width: 1px;
+        border-width: Theme.minimal ? 0px : 1px;
         border-color: #ffffff52;
-        drop-shadow-color: #ffbe0028;
-        drop-shadow-blur: 8px;
+        drop-shadow-color: Theme.minimal ? transparent : #ffbe0028;
+        drop-shadow-blur: Theme.minimal ? 0px : 8px;
         drop-shadow-offset-y: 1px;
 
         animate x { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -449,7 +508,7 @@ component SegSlide4 inherits Rectangle {
     height: 32px;
     min-width: base-slot * 4 + pad * 2;
     preferred-width: base-slot * 4 + pad * 2;
-    border-radius: 16px;
+    border-radius: Theme.r-ctl;
     background: Theme.control;
     border-width: 1px;
     border-color: Theme.glass-rim;
@@ -459,12 +518,12 @@ component SegSlide4 inherits Rectangle {
         y: root.pad;
         width: root.slot-w;
         height: parent.height - root.pad * 2;
-        border-radius: 13px;
+        border-radius: Theme.r-pill;
         background: Theme.accent-glass;
-        border-width: 1px;
+        border-width: Theme.minimal ? 0px : 1px;
         border-color: #ffffff52;
-        drop-shadow-color: #ffbe0028;
-        drop-shadow-blur: 8px;
+        drop-shadow-color: Theme.minimal ? transparent : #ffbe0028;
+        drop-shadow-blur: Theme.minimal ? 0px : 8px;
         drop-shadow-offset-y: 1px;
 
         animate x { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -894,18 +953,18 @@ component NavItem inherits Rectangle {
     }
 }
 
-// iOS 26/27 Liquid Glass Card (translucent frosted fill + specular rim + soft drop shadow)
+// Card adapts smoothly between iOS Liquid Glass and flat Minimalist styles
 component Card inherits Rectangle {
     in property <bool> active-glow: false;
     in property <color> glow-color: #32d74b30;
 
     background: Theme.surface;
-    border-radius: 22px;
+    border-radius: Theme.r-card;
     border-width: 1px;
-    border-color: Theme.glass-rim;
+    border-color: (Theme.minimal && active-glow) ? Theme.green-ink : Theme.glass-rim;
     drop-shadow-color: active-glow ? root.glow-color : Theme.glass-shadow;
-    drop-shadow-blur: active-glow ? 26px : 18px;
-    drop-shadow-offset-y: 4px;
+    drop-shadow-blur: Theme.minimal ? 0px : (active-glow ? 26px : 18px);
+    drop-shadow-offset-y: Theme.minimal ? 0px : 4px;
 
     animate drop-shadow-blur { duration: 280ms; }
 }
@@ -916,13 +975,13 @@ component ProfileRow inherits Rectangle {
     in property <bool> show-country: false;
     callback select-clicked();
     callback ping-clicked();
+    callback share-clicked();
     callback edit-clicked();
     callback delete-clicked();
     callback toggle-expand-clicked();
     callback select-node-clicked(int);
 
-    // Sits inside 22px Card with 12px padding => R_inner = 22 - 12 = 10px
-    border-radius: 10px;
+    border-radius: Theme.r-row;
     background: item.selected ? Theme.accent-soft : (row-ta.has-hover ? Theme.row-hover : Theme.surface-sub);
     border-width: 1px;
     border-color: item.selected ? Theme.accent-ring : Theme.glass-rim;
@@ -1028,9 +1087,10 @@ component ProfileRow inherits Rectangle {
                             expanded: item.expanded;
                             clicked => { root.toggle-expand-clicked(); }
                         }
-                        if show-actions : PillButton { label: Tr.btn-ping; px: 10px; py: 4px; font-sz: 11.5px; clicked => { root.ping-clicked(); } }
-                        if show-actions : PillButton { label: Tr.btn-edit; px: 10px; py: 4px; font-sz: 11.5px; clicked => { root.edit-clicked(); } }
-                        if show-actions : PillButton { label: Tr.btn-delete; kind: 2; px: 10px; py: 4px; font-sz: 11.5px; clicked => { root.delete-clicked(); } }
+                        if show-actions : PillButton { label: Tr.btn-ping; px: 9px; py: 4px; font-sz: 11.5px; clicked => { root.ping-clicked(); } }
+                        if show-actions : PillButton { label: Tr.btn-qr; px: 8px; py: 4px; font-sz: 11.5px; clicked => { root.share-clicked(); } }
+                        if show-actions : PillButton { label: Tr.btn-edit; px: 9px; py: 4px; font-sz: 11.5px; clicked => { root.edit-clicked(); } }
+                        if show-actions : PillButton { label: Tr.btn-delete; kind: 2; px: 9px; py: 4px; font-sz: 11.5px; clicked => { root.delete-clicked(); } }
                     }
                 }
             }
@@ -1247,6 +1307,30 @@ export component MainWindow inherits Window {
     in-out property <bool> ext_ip_has_flag: false;
     in-out property <image> ext_ip_flag_icon;
 
+    in-out property <bool> minimal_style <=> Theme.minimal;
+    in-out property <int> ui_style_mode: 0; // 0=ios, 1=minimal, 2=custom
+    in-out property <string> ui_style: "ios";
+    in-out property <[CustomThemeItem]> custom_themes;
+
+    in-out property <bool> rs_ru: false;
+    in-out property <bool> rs_ads: false;
+    in-out property <bool> rs_youtube: false;
+    in-out property <bool> rs_discord: false;
+    in-out property <bool> rs_openai: false;
+
+    in-out property <bool> kill_switch: false;
+    in-out property <bool> uri_handler: false;
+    in-out property <string> sub_auto_hours: "12";
+
+    in-out property <int> logs_view: 0;
+    in-out property <[ConnItem]> connections;
+    in-out property <string> diag_text;
+
+    in-out property <bool> show_qr_modal: false;
+    in-out property <string> qr_title;
+    in-out property <string> qr_uri;
+    in-out property <image> qr_image;
+
     in-out property <[ProfileItem]> profiles;
     in-out property <[SubItem]> subscriptions;
 
@@ -1339,6 +1423,16 @@ export component MainWindow inherits Window {
     callback clear-logs();
     callback hide-to-tray();
     callback quit-app();
+    callback set-ui-style(string);
+    callback open-themes-dir();
+    callback reload-ui();
+    callback import-clipboard();
+    callback import-screen-qr();
+    callback share-profile-qr(string);
+    callback copy-text(string);
+    callback sync-rulesets();
+    callback run-diagnostics();
+    callback refresh-connections();
 
     function display-tip(txt: string, ax: length, ay: length) {
         root.hint_text = txt;
@@ -1356,7 +1450,7 @@ export component MainWindow inherits Window {
         clip: true;
 
         // Subtle atmospheric Liquid Glass ambient light bleed behind cards
-        Rectangle {
+        if !Theme.minimal : Rectangle {
             x: parent.width - 440px;
             y: -120px;
             width: 520px;
@@ -1455,13 +1549,13 @@ export component MainWindow inherits Window {
                                 y: clamp(root.active_tab, 0, 4) * 40px;
                                 width: parent.width;
                                 height: 36px;
-                                border-radius: 10px;
+                                border-radius: Theme.r-row;
                                 background: Theme.accent-glass;
-                                border-width: 1px;
+                                border-width: Theme.minimal ? 0px : 1px;
                                 border-color: #ffffff52;
-                                drop-shadow-color: #ffbe002e;
-                                drop-shadow-blur: 10px;
-                                drop-shadow-offset-y: 2px;
+                                drop-shadow-color: Theme.minimal ? transparent : #ffbe002e;
+                                drop-shadow-blur: Theme.minimal ? 0px : 10px;
+                                drop-shadow-offset-y: Theme.minimal ? 0px : 2px;
 
                                 animate y { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
@@ -1866,6 +1960,8 @@ export component MainWindow inherits Window {
                                                 spacing: 8px;
                                                 PillButton { label: Tr.btn-import; kind: 1; clicked => { root.import-profiles(root.import_text); } }
                                                 PillButton { label: Tr.btn-from-file; clicked => { root.import-from-file(); } }
+                                                PillButton { label: Tr.btn-from-clip; clicked => { root.import-clipboard(); } }
+                                                PillButton { label: Tr.btn-screen-qr; clicked => { root.import-screen-qr(); } }
                                             }
                                         }
                                     }
@@ -1885,13 +1981,13 @@ export component MainWindow inherits Window {
                                                 }
                                             }
                                             for s in subscriptions : Rectangle {
-                                                height: 54px; border-radius: 10px; background: Theme.surface-sub; border-width: 1px; border-color: Theme.glass-rim;
+                                                height: 58px; border-radius: Theme.r-row; background: Theme.surface-sub; border-width: 1px; border-color: Theme.glass-rim;
                                                 HorizontalLayout {
                                                     padding-left: 12px; padding-right: 10px; spacing: 8px; alignment: space-between;
                                                     VerticalLayout {
-                                                        alignment: center; horizontal-stretch: 1; min-width: 0;
+                                                        alignment: center; horizontal-stretch: 1; min-width: 0; spacing: 2px;
                                                         Text { text: s.name; font-size: 13px; font-weight: 600; color: Theme.ink; overflow: elide; min-width: 0; }
-                                                        Text { text: s.url; font-size: 11.5px; color: Theme.steel; overflow: elide; min-width: 0; }
+                                                        Text { text: s.meta != "" ? s.meta : s.url; font-size: 11.5px; color: Theme.steel; overflow: elide; min-width: 0; }
                                                     }
                                                     VerticalLayout {
                                                         alignment: center;
@@ -1937,6 +2033,7 @@ export component MainWindow inherits Window {
                                                 show-country: sort_mode == 1;
                                                 select-clicked => { root.select-profile(p.id); }
                                                 ping-clicked => { root.ping-profile(p.id); }
+                                                share-clicked => { root.share-profile-qr(p.id); }
                                                 edit-clicked => { root.open-edit-modal(p.id); }
                                                 delete-clicked => { root.delete-profile(p.id); }
                                                 toggle-expand-clicked => { root.toggle-expand-group(p.id); }
@@ -2009,6 +2106,24 @@ export component MainWindow inherits Window {
                                                     }
                                                     MonoBox { text <=> root.block_rules; height: 170px; edited => { root.mark-routing-dirty(); } }
                                                 }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border; }
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    Text { text: Tr.presets-title; font-size: 13px; font-weight: 600; color: Theme.ink; vertical-alignment: center; }
+                                                    VerticalLayout { alignment: center; InfoBadge { tip: Tr.tip-presets; show-tip(t, x, y) => { root.display-tip(t, x, y); } hide-tip => { root.hint_text = ""; } } }
+                                                }
+                                                PillButton { label: Tr.presets-sync; px: 10px; min-h: 26px; font-sz: 11.5px; clicked => { root.sync-rulesets(); } }
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                SegOption { label: Tr.preset-ru; active: root.rs_ru; clicked => { root.rs_ru = !root.rs_ru; root.save-settings(true); } }
+                                                SegOption { label: Tr.preset-ads; active: root.rs_ads; clicked => { root.rs_ads = !root.rs_ads; root.save-settings(true); } }
+                                                SegOption { label: Tr.preset-yt; active: root.rs_youtube; clicked => { root.rs_youtube = !root.rs_youtube; root.save-settings(true); } }
+                                                SegOption { label: Tr.preset-dc; active: root.rs_discord; clicked => { root.rs_discord = !root.rs_discord; root.save-settings(true); } }
+                                                SegOption { label: Tr.preset-ai; active: root.rs_openai; clicked => { root.rs_openai = !root.rs_openai; root.save-settings(true); } }
                                             }
                                             Rectangle { height: 1px; background: Theme.border; }
                                             HorizontalLayout {
@@ -2091,6 +2206,56 @@ export component MainWindow inherits Window {
                                         height: 36px;
                                         alignment: space-between;
                                         Text { text: Tr.hdr-settings; height: 36px; font-size: 22px; font-weight: 700; color: Theme.ink; vertical-alignment: center; }
+                                    }
+
+                                    Card {
+                                        VerticalLayout {
+                                            padding: 14px;
+                                            spacing: 10px;
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                HorizontalLayout {
+                                                    alignment: start; spacing: 8px;
+                                                    Text { text: Tr.style-label; font-size: 13.5px; font-weight: 600; color: Theme.ink; vertical-alignment: center; }
+                                                    VerticalLayout { alignment: center; InfoBadge { tip: Tr.tip-style; show-tip(t, x, y) => { root.display-tip(t, x, y); } hide-tip => { root.hint_text = ""; } } }
+                                                }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    SegSlide3 {
+                                                        opt0: Tr.style-ios;
+                                                        opt1: Tr.style-min;
+                                                        opt2: Tr.style-custom;
+                                                        active: root.ui_style_mode;
+                                                        selected(i) => {
+                                                            root.ui_style_mode = i;
+                                                            if i == 0 {
+                                                                root.set-ui-style("ios");
+                                                            } else if i == 1 {
+                                                                root.set-ui-style("minimal");
+                                                            } else if root.custom_themes.length > 0 {
+                                                                root.set-ui-style("custom:" + root.custom_themes[0].id);
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if root.ui_style_mode == 2 : VerticalLayout {
+                                                spacing: 8px;
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    for ct in root.custom_themes : SegOption {
+                                                        label: ct.name + " (" + ct.author + ")";
+                                                        active: root.ui_style == ("custom:" + ct.id);
+                                                        clicked => { root.set-ui-style("custom:" + ct.id); }
+                                                    }
+                                                }
+                                                HorizontalLayout {
+                                                    spacing: 8px;
+                                                    PillButton { label: Tr.btn-reload-ui; kind: 1; px: 12px; min-h: 28px; font-sz: 12px; clicked => { root.reload-ui(); } }
+                                                    PillButton { label: Tr.btn-themes-dir; px: 12px; min-h: 28px; font-sz: 12px; clicked => { root.open-themes-dir(); } }
+                                                }
+                                            }
+                                        }
                                     }
 
                                     Card {
@@ -2215,6 +2380,40 @@ export component MainWindow inherits Window {
                                                     }
                                                 }
                                             }
+                                            Rectangle { height: 1px; background: Theme.border; }
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                HorizontalLayout {
+                                                    alignment: start; spacing: 8px;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        Text { text: Tr.kill-switch; font-size: 13px; font-weight: 500; color: Theme.ink; }
+                                                        Text { text: Tr.kill-switch-sub; font-size: 11.5px; color: Theme.steel; }
+                                                    }
+                                                    VerticalLayout { alignment: center; InfoBadge { tip: Tr.tip-kill-switch; show-tip(t, x, y) => { root.display-tip(t, x, y); } hide-tip => { root.hint_text = ""; } } }
+                                                }
+                                                VerticalLayout { alignment: center; IosSwitch { checked <=> root.kill_switch; toggled => { root.save-settings(true); } } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border; }
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                HorizontalLayout {
+                                                    alignment: start; spacing: 8px;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        Text { text: Tr.uri-assoc; font-size: 13px; font-weight: 500; color: Theme.ink; }
+                                                        Text { text: Tr.uri-assoc-sub; font-size: 11.5px; color: Theme.steel; }
+                                                    }
+                                                    VerticalLayout { alignment: center; InfoBadge { tip: Tr.tip-uri-assoc; show-tip(t, x, y) => { root.display-tip(t, x, y); } hide-tip => { root.hint_text = ""; } } }
+                                                }
+                                                VerticalLayout { alignment: center; IosSwitch { checked <=> root.uri_handler; toggled => { root.save-settings(true); } } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border; }
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                Text { text: Tr.sub-auto; font-size: 13px; font-weight: 500; color: Theme.ink; vertical-alignment: center; }
+                                                VerticalLayout { width: 88px; alignment: center; PillInput { text <=> root.sub_auto_hours; font-fam: Theme.mono; placeholder: "12"; edited => { root.save-settings(true); } } }
+                                            }
                                         }
                                     }
 
@@ -2243,21 +2442,32 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
-                                // --- TAB 4: LOGS ---
+                                // --- TAB 4: LOGS, CONNECTIONS & DIAGNOSTICS ---
                                 if active_tab == 4 : VerticalLayout {
                                     spacing: 12px;
                                     HorizontalLayout {
                                         height: 36px;
                                         alignment: space-between;
-                                        Text { text: Tr.hdr-logs; height: 36px; font-size: 22px; font-weight: 700; color: Theme.ink; vertical-alignment: center; }
+                                        SegSlide3 {
+                                            opt0: Tr.logs-tab-log;
+                                            opt1: Tr.logs-tab-conn;
+                                            opt2: Tr.logs-tab-diag;
+                                            active: root.logs_view;
+                                            selected(i) => {
+                                                root.logs_view = i;
+                                                if i == 1 { root.refresh-connections(); }
+                                            }
+                                        }
                                         HorizontalLayout {
-                                            spacing: 10px;
-                                            Text { text: Tr.auto-scroll; height: 36px; font-size: 12px; color: Theme.slate; vertical-alignment: center; }
-                                            VerticalLayout { alignment: center; IosSwitch { checked <=> root.auto_scroll_logs; } }
-                                            VerticalLayout { alignment: center; PillButton { label: Tr.btn-clear; px: 12px; min-h: 30px; font-sz: 12px; clicked => { root.clear-logs(); } } }
+                                            spacing: 8px;
+                                            if root.logs_view == 0 : Text { text: Tr.auto-scroll; height: 36px; font-size: 12px; color: Theme.slate; vertical-alignment: center; }
+                                            if root.logs_view == 0 : VerticalLayout { alignment: center; IosSwitch { checked <=> root.auto_scroll_logs; } }
+                                            if root.logs_view == 0 : VerticalLayout { alignment: center; PillButton { label: Tr.btn-clear; px: 12px; min-h: 30px; font-sz: 12px; clicked => { root.clear-logs(); } } }
+                                            if root.logs_view == 1 : VerticalLayout { alignment: center; PillButton { label: Tr.btn-refresh; px: 12px; min-h: 30px; font-sz: 12px; clicked => { root.refresh-connections(); } } }
+                                            if root.logs_view == 2 : VerticalLayout { alignment: center; PillButton { label: Tr.btn-run-diag; kind: 1; px: 12px; min-h: 30px; font-sz: 12px; clicked => { root.run-diagnostics(); } } }
                                         }
                                     }
-                                    Card {
+                                    if root.logs_view == 0 : Card {
                                         VerticalLayout {
                                             padding: 12px;
                                             MonoBox {
@@ -2265,6 +2475,39 @@ export component MainWindow inherits Window {
                                                 read-only: true;
                                                 height: 460px;
                                                 placeholder: Tr.logs-ph;
+                                            }
+                                        }
+                                    }
+                                    if root.logs_view == 1 : Card {
+                                        VerticalLayout {
+                                            padding: 12px;
+                                            spacing: 6px;
+                                            if root.connections.length == 0 : Text { text: "Нет активных соединений (или отключён VPN)"; font-size: 12.5px; color: Theme.slate; }
+                                            for c in root.connections : Rectangle {
+                                                height: 36px;
+                                                border-radius: Theme.r-row;
+                                                background: Theme.surface-sub;
+                                                border-width: 1px;
+                                                border-color: Theme.border;
+                                                HorizontalLayout {
+                                                    padding-left: 10px; padding-right: 10px; spacing: 8px;
+                                                    Text { text: c.process; width: 110px; font-family: Theme.mono; font-size: 11.5px; font-weight: 600; color: Theme.ink; vertical-alignment: center; overflow: elide; }
+                                                    Text { text: c.host; horizontal-stretch: 1; min-width: 0; font-family: Theme.mono; font-size: 11.5px; color: Theme.slate; vertical-alignment: center; overflow: elide; }
+                                                    Text { text: c.chain; width: 64px; font-size: 11.5px; font-weight: 600; color: c.chain == "proxy" ? Theme.accent : Theme.green-ink; vertical-alignment: center; }
+                                                    Text { text: c.traffic; width: 90px; font-family: Theme.mono; font-size: 11px; color: Theme.steel; vertical-alignment: center; horizontal-alignment: right; }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if root.logs_view == 2 : Card {
+                                        VerticalLayout {
+                                            padding: 12px;
+                                            spacing: 10px;
+                                            MonoBox {
+                                                text: root.diag_text;
+                                                read-only: true;
+                                                height: 240px;
+                                                placeholder: "Нажмите «Проверить сеть» для диагностики ядра, TUN, DNS и сервера.";
                                             }
                                         }
                                     }
@@ -2417,6 +2660,7 @@ export component MainWindow inherits Window {
                                 SegOption { label: "Hy2"; active: edit_proto == 4; clicked => { edit_proto = 4; } }
                                 SegOption { label: "TUIC"; active: edit_proto == 5; clicked => { edit_proto = 5; } }
                                 SegOption { label: "SOCKS"; active: edit_proto == 6; clicked => { edit_proto = 6; } }
+                                SegOption { label: "WG"; active: edit_proto == 7; clicked => { edit_proto = 7; } }
                             }
                         }
                         HorizontalLayout {
@@ -2490,6 +2734,37 @@ export component MainWindow inherits Window {
                     spacing: 8px;
                     PillButton { label: Tr.btn-cancel; clicked => { show_edit_modal = false; } }
                     PillButton { label: Tr.btn-save; kind: 1; clicked => { root.save-edit-modal(); } }
+                }
+            }
+        }
+    }
+
+    // --- QR SHARE MODAL ---
+    if show_qr_modal : Rectangle {
+        background: #00000070;
+        TouchArea {}
+        Card {
+            width: 340px;
+            height: 390px;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: root.qr_title != "" ? root.qr_title : Tr.share-qr-title; font-size: 14.5px; font-weight: 600; color: Theme.ink; vertical-alignment: center; overflow: elide; }
+                    PillButton { label: Tr.btn-close; px: 10px; min-h: 26px; font-sz: 11.5px; clicked => { show_qr_modal = false; } }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 236px; height: 236px; border-radius: 12px; background: #ffffff;
+                        Image { source: root.qr_image; width: 224px; height: 224px; x: 6px; y: 6px; image-fit: contain; }
+                    }
+                }
+                PillInput { text: root.qr_uri; font-fam: Theme.mono; }
+                HorizontalLayout {
+                    alignment: center;
+                    PillButton { label: Tr.btn-copy; kind: 1; clicked => { root.copy-text(root.qr_uri); } }
                 }
             }
         }

@@ -1,6 +1,7 @@
 use crate::config::{NodeConfig, Profile, ProfileKind, Protocol, TlsMode, Transport, new_id};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+use qrcode::{Color as QrColor, QrCode};
 use serde_json::Value;
 use std::collections::HashMap;
 use url::Url;
@@ -31,13 +32,24 @@ pub fn import_text(input: &str, subscription_id: Option<&str>) -> Result<ImportO
         return Err("Пустой ввод".to_string());
     }
 
+    if is_wireguard_conf(trimmed) {
+        let prof = parse_wireguard_conf(trimmed, subscription_id, None)?;
+        return Ok(ImportOutcome {
+            profiles: vec![prof],
+            skipped: 0,
+        });
+    }
+
     if trimmed.starts_with('{') || trimmed.starts_with('[') {
         return import_json_configs(trimmed, subscription_id);
     }
 
     let expanded = if !trimmed.contains("://")
         && let Ok(decoded) = decode_base64_str(trimmed)
-        && (decoded.contains("://") || decoded.trim_start().starts_with('{') || decoded.trim_start().starts_with('['))
+        && (decoded.contains("://")
+            || decoded.trim_start().starts_with('{')
+            || decoded.trim_start().starts_with('[')
+            || is_wireguard_conf(&decoded))
     {
         decoded
     } else {
@@ -45,6 +57,13 @@ pub fn import_text(input: &str, subscription_id: Option<&str>) -> Result<ImportO
     };
 
     let trimmed_exp = expanded.trim().trim_start_matches('\u{feff}');
+    if is_wireguard_conf(trimmed_exp) {
+        let prof = parse_wireguard_conf(trimmed_exp, subscription_id, None)?;
+        return Ok(ImportOutcome {
+            profiles: vec![prof],
+            skipped: 0,
+        });
+    }
     if trimmed_exp.starts_with('{') || trimmed_exp.starts_with('[') {
         return import_json_configs(trimmed_exp, subscription_id);
     }
@@ -61,7 +80,7 @@ pub fn import_text(input: &str, subscription_id: Option<&str>) -> Result<ImportO
     }
 
     if profiles.is_empty() {
-        Err("Не найдено поддерживаемых ссылок (vless, vmess, trojan, ss, hy2, tuic, socks) или JSON"
+        Err("Не найдено поддерживаемых ссылок (vless, vmess, trojan, ss, hy2, tuic, socks, wg), JSON или .conf"
             .to_string())
     } else {
         Ok(ImportOutcome { profiles, skipped: 0 })
@@ -399,6 +418,8 @@ pub fn parse_share_link(link: &str, subscription_id: Option<&str>) -> Result<Pro
         parse_tuic(link)?
     } else if lower.starts_with("socks://") || lower.starts_with("socks5://") {
         parse_socks(link)?
+    } else if lower.starts_with("wg://") || lower.starts_with("wireguard://") {
+        parse_wireguard_uri(link)?
     } else {
         return Err("Неподдерживаемая схема ссылки".to_string());
     };
@@ -743,6 +764,494 @@ fn split_host_port(hp: &str) -> Result<(String, u16), String> {
     }
 }
 
+fn is_wireguard_conf(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("[interface]") && lower.contains("[peer]")
+}
+
+pub fn parse_wireguard_conf(
+    input: &str,
+    subscription_id: Option<&str>,
+    fallback_name: Option<&str>,
+) -> Result<Profile, String> {
+    let mut section = String::new();
+    let mut private_key = String::new();
+    let mut peer_public_key = String::new();
+    let mut preshared_key = String::new();
+    let mut endpoint = String::new();
+    let mut local_address = Vec::new();
+    let mut mtu: Option<u32> = None;
+    let mut reserved = Vec::new();
+    let mut amnezia_jc = None;
+    let mut amnezia_jmin = None;
+    let mut amnezia_jmax = None;
+    let mut amnezia_s1 = None;
+    let mut amnezia_s2 = None;
+    let mut amnezia_h1 = None;
+    let mut amnezia_h2 = None;
+    let mut amnezia_h3 = None;
+    let mut amnezia_h4 = None;
+    let mut name = fallback_name.unwrap_or("").to_string();
+
+    for raw_line in input.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(comment) = line.strip_prefix('#').or_else(|| line.strip_prefix(';')) {
+            let c = comment.trim();
+            if name.is_empty()
+                && let Some(n) = c.strip_prefix("Name:").or_else(|| c.strip_prefix("name:"))
+            {
+                name = n.trim().to_string();
+            }
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].trim().to_ascii_lowercase();
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let val = v.trim();
+        match (section.as_str(), key.as_str()) {
+            ("interface", "privatekey") => private_key = val.to_string(),
+            ("interface", "address") => {
+                for a in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    let normalized = if a.contains('/') {
+                        a.to_string()
+                    } else if a.contains(':') {
+                        format!("{a}/128")
+                    } else {
+                        format!("{a}/32")
+                    };
+                    local_address.push(normalized);
+                }
+            }
+            ("interface", "mtu") => mtu = val.parse().ok(),
+            ("interface", "jc") => amnezia_jc = val.parse().ok(),
+            ("interface", "jmin") => amnezia_jmin = val.parse().ok(),
+            ("interface", "jmax") => amnezia_jmax = val.parse().ok(),
+            ("interface", "s1") => amnezia_s1 = val.parse().ok(),
+            ("interface", "s2") => amnezia_s2 = val.parse().ok(),
+            ("interface", "h1") => amnezia_h1 = val.parse().ok(),
+            ("interface", "h2") => amnezia_h2 = val.parse().ok(),
+            ("interface", "h3") => amnezia_h3 = val.parse().ok(),
+            ("interface", "h4") => amnezia_h4 = val.parse().ok(),
+            ("peer", "publickey") => peer_public_key = val.to_string(),
+            ("peer", "presharedkey") => preshared_key = val.to_string(),
+            ("peer", "endpoint") => endpoint = val.to_string(),
+            ("peer", "reserved") => {
+                reserved = val
+                    .split([',', ' '])
+                    .filter_map(|p| p.trim().parse::<u8>().ok())
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+
+    if private_key.is_empty() || peer_public_key.is_empty() || endpoint.is_empty() {
+        return Err("WireGuard .conf: требуются PrivateKey, PublicKey и Endpoint".to_string());
+    }
+    let (server, port) = split_host_port(&endpoint)?;
+    if local_address.is_empty() {
+        local_address.push("10.0.0.2/32".to_string());
+    }
+
+    let node = NodeConfig {
+        protocol: Protocol::Wireguard,
+        server: server.clone(),
+        port,
+        password: private_key,
+        tls: TlsMode::None,
+        local_address,
+        mtu,
+        reserved,
+        peer_public_key,
+        preshared_key,
+        amnezia_jc,
+        amnezia_jmin,
+        amnezia_jmax,
+        amnezia_s1,
+        amnezia_s2,
+        amnezia_h1,
+        amnezia_h2,
+        amnezia_h3,
+        amnezia_h4,
+        ..Default::default()
+    };
+
+    Ok(Profile {
+        id: new_id("prof"),
+        name: if name.is_empty() {
+            format!("WG {server}:{port}")
+        } else {
+            name
+        },
+        subscription_id: subscription_id.map(str::to_string),
+        raw_link: None,
+        kind: ProfileKind::Structured(Box::new(node)),
+    })
+}
+
+fn parse_wireguard_uri(link: &str) -> Result<(String, NodeConfig), String> {
+    let url = Url::parse(link).map_err(|e| format!("WireGuard URL error: {e}"))?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| "WireGuard: отсутствует сервер".to_string())?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url.port().unwrap_or(51820);
+    let q = query_map(&url);
+    let priv_key = url.username();
+    let priv_decoded = percent_decode_str(if priv_key.is_empty() {
+        q.get("privatekey").map(String::as_str).unwrap_or("")
+    } else {
+        priv_key
+    });
+    let pub_key = q
+        .get("publickey")
+        .or_else(|| q.get("pbk"))
+        .cloned()
+        .unwrap_or_default();
+    if priv_decoded.is_empty() || pub_key.is_empty() {
+        return Err("WireGuard URI: отсутствуют ключи".to_string());
+    }
+    let addrs = q
+        .get("address")
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(|a| {
+                    if a.contains('/') {
+                        a.to_string()
+                    } else if a.contains(':') {
+                        format!("{a}/128")
+                    } else {
+                        format!("{a}/32")
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| vec!["10.0.0.2/32".to_string()]);
+    let reserved = q
+        .get("reserved")
+        .map(|s| {
+            s.split([',', '-'])
+                .filter_map(|p| p.trim().parse::<u8>().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let node = NodeConfig {
+        protocol: Protocol::Wireguard,
+        server,
+        port,
+        password: priv_decoded,
+        tls: TlsMode::None,
+        local_address: addrs,
+        mtu: q.get("mtu").and_then(|m| m.parse().ok()),
+        reserved,
+        peer_public_key: pub_key,
+        preshared_key: q
+            .get("presharedkey")
+            .or_else(|| q.get("psk"))
+            .cloned()
+            .unwrap_or_default(),
+        ..Default::default()
+    };
+    Ok((decode_fragment(&url), node))
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SubHeaderMeta {
+    pub title: Option<String>,
+    pub upload_bytes: Option<u64>,
+    pub download_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+    pub expire_ts: Option<u64>,
+    pub update_interval_hours: Option<u32>,
+    pub web_page_url: Option<String>,
+}
+
+/// Parses subscription metadata headers emitted by Remnawave, Marzban, and 3x-ui panels.
+pub fn parse_subscription_headers(
+    userinfo: Option<&str>,
+    profile_title: Option<&str>,
+    update_interval: Option<&str>,
+    web_page_url: Option<&str>,
+) -> SubHeaderMeta {
+    let mut meta = SubHeaderMeta::default();
+    if let Some(ui) = userinfo {
+        for part in ui.split([';', ',']) {
+            let Some((k, v)) = part.split_once('=') else {
+                continue;
+            };
+            let val = v.trim().parse::<u64>().ok();
+            match k.trim().to_ascii_lowercase().as_str() {
+                "upload" => meta.upload_bytes = val,
+                "download" => meta.download_bytes = val,
+                "total" => meta.total_bytes = val,
+                "expire" => meta.expire_ts = val.filter(|&x| x > 0),
+                _ => {}
+            }
+        }
+    }
+    if let Some(raw_title) = profile_title.map(str::trim).filter(|s| !s.is_empty()) {
+        let decoded = if let Some(b64) = raw_title
+            .strip_prefix("base64:")
+            .or_else(|| raw_title.strip_prefix("BASE64:"))
+        {
+            decode_base64_str(b64.trim()).unwrap_or_else(|_| raw_title.to_string())
+        } else {
+            percent_decode_str(raw_title)
+        };
+        let clean = decoded.trim().to_string();
+        if !clean.is_empty() {
+            meta.title = Some(clean);
+        }
+    }
+    if let Some(iv) = update_interval {
+        meta.update_interval_hours = iv.trim().parse::<u32>().ok().filter(|&h| h > 0);
+    }
+    if let Some(u) = web_page_url.map(str::trim).filter(|s| s.starts_with("http")) {
+        meta.web_page_url = Some(u.to_string());
+    }
+    meta
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeepLinkAction {
+    ImportSubscription { url: String, name: String },
+    ImportText(String),
+}
+
+/// Parses deep-links from SingLite or compatible panels (Remnawave, Marzban, 3x-ui, Hiddify, Happ, v2rayTun).
+pub fn parse_deep_link(uri: &str) -> Result<DeepLinkAction, String> {
+    let trimmed = uri.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    for prefix in [
+        "singlite://import/",
+        "hiddify://import/",
+        "v2raytun://import/",
+        "happ://add/",
+        "streisand://import/",
+    ] {
+        if lower.starts_with(prefix) {
+            let rest = &trimmed[prefix.len()..];
+            let (raw_url, frag) = rest.split_once('#').unwrap_or((rest, ""));
+            let decoded_url = percent_decode_str(raw_url.trim());
+            let decoded_name = percent_decode_str(frag.trim());
+            if decoded_url.starts_with("http://") || decoded_url.starts_with("https://") {
+                return Ok(DeepLinkAction::ImportSubscription {
+                    url: decoded_url,
+                    name: decoded_name,
+                });
+            }
+            return Ok(DeepLinkAction::ImportText(rest.to_string()));
+        }
+    }
+
+    if let Ok(parsed) = Url::parse(trimmed)
+        && matches!(
+            parsed.scheme(),
+            "singlite" | "hiddify" | "happ" | "v2raytun" | "streisand"
+        )
+    {
+        let q = query_map(&parsed);
+        if let Some(sub_url) = q.get("url").cloned() {
+            let name = q
+                .get("name")
+                .cloned()
+                .unwrap_or_else(|| decode_fragment(&parsed));
+            return Ok(DeepLinkAction::ImportSubscription { url: sub_url, name });
+        }
+    }
+
+    if lower.contains("://") || is_wireguard_conf(trimmed) {
+        return Ok(DeepLinkAction::ImportText(trimmed.to_string()));
+    }
+    Err("Неизвестный формат deep-link".to_string())
+}
+
+pub fn export_profile_uri(profile: &Profile) -> Result<String, String> {
+    if let Some(raw) = profile
+        .raw_link
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(raw.to_string());
+    }
+    let node = match &profile.kind {
+        ProfileKind::Structured(n) => n.as_ref(),
+        ProfileKind::Group(nodes) => nodes
+            .first()
+            .ok_or_else(|| "Пустая группа узлов".to_string())?,
+        ProfileKind::RawJson(raw) => return Ok(raw.clone()),
+    };
+    let frag = url::form_urlencoded::byte_serialize(profile.name.as_bytes()).collect::<String>();
+    let host = if node.server.contains(':') && !node.server.starts_with('[') {
+        format!("[{}]", node.server)
+    } else {
+        node.server.clone()
+    };
+    let enc = |s: &str| -> String { url::form_urlencoded::byte_serialize(s.as_bytes()).collect() };
+    match node.protocol {
+        Protocol::Vless => {
+            let mut params = vec![format!(
+                "type={}",
+                match node.transport {
+                    Transport::Ws => "ws",
+                    Transport::Grpc => "grpc",
+                    Transport::HttpUpgrade => "httpupgrade",
+                    Transport::Tcp => "tcp",
+                }
+            )];
+            match node.tls {
+                TlsMode::Reality => {
+                    params.push("security=reality".into());
+                    if !node.reality_public_key.is_empty() {
+                        params.push(format!("pbk={}", enc(&node.reality_public_key)));
+                    }
+                    if !node.reality_short_id.is_empty() {
+                        params.push(format!("sid={}", enc(&node.reality_short_id)));
+                    }
+                }
+                TlsMode::Tls => params.push("security=tls".into()),
+                TlsMode::None => params.push("security=none".into()),
+            }
+            if !node.sni.is_empty() {
+                params.push(format!("sni={}", enc(&node.sni)));
+            }
+            if !node.fingerprint.is_empty() {
+                params.push(format!("fp={}", enc(&node.fingerprint)));
+            }
+            if !node.flow.is_empty() {
+                params.push(format!("flow={}", enc(&node.flow)));
+            }
+            if !node.path.is_empty() {
+                params.push(format!("path={}", enc(&node.path)));
+            }
+            if !node.host.is_empty() {
+                params.push(format!("host={}", enc(&node.host)));
+            }
+            Ok(format!(
+                "vless://{}@{}:{}?{}#{frag}",
+                node.uuid,
+                host,
+                node.port,
+                params.join("&")
+            ))
+        }
+        Protocol::Trojan => Ok(format!(
+            "trojan://{}@{}:{}?sni={}#{frag}",
+            enc(&node.password),
+            host,
+            node.port,
+            enc(&node.sni)
+        )),
+        Protocol::Shadowsocks => {
+            let user = STANDARD_NO_PAD.encode(format!("{}:{}", node.method, node.password));
+            Ok(format!("ss://{user}@{host}:{}#{frag}", node.port))
+        }
+        Protocol::Hysteria2 => Ok(format!(
+            "hy2://{}@{host}:{}?sni={}#{frag}",
+            enc(&node.password),
+            node.port,
+            enc(&node.sni)
+        )),
+        Protocol::Tuic => Ok(format!(
+            "tuic://{}:{}@{host}:{}?sni={}#{frag}",
+            node.uuid,
+            enc(&node.password),
+            node.port,
+            enc(&node.sni)
+        )),
+        Protocol::Socks => Ok(format!(
+            "socks5://{}:{}@{host}:{}#{frag}",
+            enc(&node.uuid),
+            enc(&node.password),
+            node.port
+        )),
+        Protocol::Vmess => {
+            let json = serde_json::json!({
+                "v": "2",
+                "ps": profile.name,
+                "add": node.server,
+                "port": node.port,
+                "id": node.uuid,
+                "net": match node.transport {
+                    Transport::Ws => "ws",
+                    Transport::Grpc => "grpc",
+                    _ => "tcp",
+                },
+                "host": node.host,
+                "path": node.path,
+                "tls": if node.tls == TlsMode::Tls { "tls" } else { "" },
+                "sni": node.sni,
+            });
+            Ok(format!("vmess://{}", STANDARD_NO_PAD.encode(json.to_string())))
+        }
+        Protocol::Wireguard => Ok(format!(
+            "wg://{}@{host}:{}?publickey={}&address={}#{frag}",
+            enc(&node.password),
+            node.port,
+            enc(&node.peer_public_key),
+            enc(&node.local_address.join(","))
+        )),
+    }
+}
+
+/// Renders an RGBA square QR code image with quiet zone for Slint display.
+pub fn render_qr_rgba(text: &str, size: u32) -> Result<(u32, Vec<u8>), String> {
+    let code = QrCode::new(text.as_bytes()).map_err(|e| format!("QR encode error: {e}"))?;
+    let w = code.width() as u32;
+    let quiet = 4u32;
+    let total_mods = w + quiet * 2;
+    let scale = (size / total_mods).max(2);
+    let out_dim = total_mods * scale;
+    let mut rgba = vec![255u8; (out_dim * out_dim * 4) as usize];
+    let colors = code.to_colors();
+    for my in 0..w {
+        for mx in 0..w {
+            if colors[(my * w + mx) as usize] == QrColor::Dark {
+                let bx = (mx + quiet) * scale;
+                let by = (my + quiet) * scale;
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        let idx = (((by + dy) * out_dim + (bx + dx)) * 4) as usize;
+                        rgba[idx] = 20;
+                        rgba[idx + 1] = 20;
+                        rgba[idx + 2] = 24;
+                        rgba[idx + 3] = 255;
+                    }
+                }
+            }
+        }
+    }
+    Ok((out_dim, rgba))
+}
+
+pub fn decode_qr_luma(width: u32, height: u32, luma: &[u8]) -> Option<String> {
+    let mut img = rqrr::PreparedImage::prepare_from_greyscale(width as usize, height as usize, |x, y| {
+        luma.get(y * width as usize + x).copied().unwrap_or(255)
+    });
+    for grid in img.detect_grids() {
+        if let Ok((_meta, content)) = grid.decode()
+            && !content.trim().is_empty()
+        {
+            return Some(content.trim().to_string());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -847,5 +1356,46 @@ mod tests {
         assert_eq!(n.transport, Transport::Ws);
         assert_eq!(n.headers.get("X-Whitelist-Header").map(String::as_str), Some("hdr1"));
         assert!(n.insecure);
+    }
+
+    #[test]
+    fn parses_wireguard_conf_and_panel_headers_and_qr_roundtrip() {
+        let conf = "[Interface]\nPrivateKey = priv123=\nAddress = 10.7.0.2/32, fd00::2/128\nMTU = 1380\nJc = 4\n[Peer]\nPublicKey = pub456=\nEndpoint = wg.example.com:51820\nAllowedIPs = 0.0.0.0/0";
+        let res = import_text(conf, None).expect("wg conf import");
+        assert_eq!(res.profiles.len(), 1);
+        let ProfileKind::Structured(ref n) = res.profiles[0].kind else {
+            panic!("expected structured wg");
+        };
+        assert_eq!(n.protocol, Protocol::Wireguard);
+        assert_eq!(n.server, "wg.example.com");
+        assert_eq!(n.port, 51820);
+        assert_eq!(n.mtu, Some(1380));
+        assert_eq!(n.amnezia_jc, Some(4));
+        assert_eq!(n.local_address, vec!["10.7.0.2/32", "fd00::2/128"]);
+
+        let title_b64 = format!("base64:{}", STANDARD.encode("Remnawave RU"));
+        let meta = parse_subscription_headers(
+            Some("upload=1024; download=2048; total=10737418240; expire=1900000000"),
+            Some(&title_b64),
+            Some("6"),
+            Some("https://panel.example.com/sub"),
+        );
+        assert_eq!(meta.title.as_deref(), Some("Remnawave RU"));
+        assert_eq!(meta.total_bytes, Some(10737418240));
+        assert_eq!(meta.update_interval_hours, Some(6));
+
+        let dl = parse_deep_link("singlite://import/https%3A%2F%2Fsub.example.com%2Fabc#MySub").unwrap();
+        assert_eq!(
+            dl,
+            DeepLinkAction::ImportSubscription {
+                url: "https://sub.example.com/abc".into(),
+                name: "MySub".into(),
+            }
+        );
+
+        let uri = export_profile_uri(&res.profiles[0]).unwrap();
+        let (dim, rgba) = render_qr_rgba(&uri, 224).unwrap();
+        let luma: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
+        assert_eq!(decode_qr_luma(dim, dim, &luma).as_deref(), Some(uri.as_str()));
     }
 }

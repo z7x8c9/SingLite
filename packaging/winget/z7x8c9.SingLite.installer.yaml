@@ -1,0 +1,11 @@
+PackageIdentifier: z7x8c9.SingLite
+PackageVersion: 0.1.2
+InstallerType: portable
+Commands:
+  - singlite
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/z7x8c9/SingLite/releases/download/v0.1.2/singlite.exe
+    InstallerSha256: UPDATE_AFTER_RELEASE_FROM_SINGLITE_EXE_SHA256
+ManifestType: installer
+ManifestVersion: 1.6.0

@@ -1,18 +1,22 @@
 use crate::config::data_dir;
 use crate::icon::{PadlockVariant, render_padlock_rgba};
+use crate::parser::decode_qr_luma;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
     POINT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteObject, GetDC, ReleaseDC,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateBitmap, CreateCompatibleBitmap,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits,
+    ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows_sys::Win32::Networking::WinInet::{
     INTERNET_OPTION_REFRESH, INTERNET_OPTION_SETTINGS_CHANGED, InternetSetOptionW,
@@ -23,11 +27,18 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
 use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_SZ, RegCloseKey,
-    RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW,
 };
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken,
@@ -47,12 +58,13 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DispatchMessageW, EnumThreadWindows, FindWindowW, GetCursorPos,
-    GetMessageW, GetWindowTextLengthW, HICON, ICON_BIG, ICON_SMALL, ICONINFO, IsWindowVisible,
-    IsZoomed, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SendMessageW,
-    SetForegroundWindow, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETICON, WNDCLASSW,
+    GetMessageW, GetSystemMetrics, GetWindowTextLengthW, HICON, ICON_BIG, ICON_SMALL, ICONINFO,
+    IsWindowVisible, IsZoomed, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_MAXIMIZE, SW_MINIMIZE,
+    SW_RESTORE, SendMessageW, SetForegroundWindow, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_COMMAND,
+    WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETICON, WNDCLASSW,
 };
 
 const INTERNET_SETTINGS_KEY: &str =
@@ -277,7 +289,7 @@ fn open_file_dialog(filter_str: &str, title_str: &str) -> Option<PathBuf> {
 
 pub fn open_config_file_dialog() -> Option<PathBuf> {
     open_file_dialog(
-        "JSON / Text (*.json;*.txt)\0*.json;*.txt\0All Files (*.*)\0*.*\0",
+        "Configs / WireGuard (*.json;*.txt;*.conf)\0*.json;*.txt;*.conf\0All Files (*.*)\0*.*\0",
         "Выберите файл конфигурации",
     )
 }
@@ -500,6 +512,11 @@ pub fn restore_stale_proxy_if_needed() {
 }
 
 pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("exe path error: {e}"))?;
+    let cmd_str = format!("\"{}\" --minimized", exe.to_string_lossy());
+    let elevated = is_elevated();
+
+    // Always clean/sync Run registry entry; if elevated, prefer Task Scheduler with HIGHEST so TUN autostart needs no UAC prompt.
     let wsub = to_wide(RUN_KEY);
     let mut key: HKEY = null_mut();
     let rc = unsafe {
@@ -518,10 +535,8 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
     if rc != 0 {
         return Err(format!("Не удалось открыть ключ автозапуска: {rc}"));
     }
-    let res = if enabled {
-        let exe = std::env::current_exe().map_err(|e| format!("exe path error: {e}"))?;
-        let cmd = format!("\"{}\" --minimized", exe.to_string_lossy());
-        reg_write_string(key, "SingLite", &cmd)
+    let reg_res = if enabled && !elevated {
+        reg_write_string(key, "SingLite", &cmd_str)
     } else {
         let wname = to_wide("SingLite");
         unsafe {
@@ -532,7 +547,283 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
     unsafe {
         RegCloseKey(key);
     }
-    res
+    reg_res?;
+
+    if enabled && elevated {
+        let mut c = Command::new("schtasks");
+        c.creation_flags(0x0800_0000);
+        let out = c
+            .args([
+                "/Create",
+                "/TN",
+                "SingLiteAutostart",
+                "/TR",
+                &cmd_str,
+                "/SC",
+                "ONLOGON",
+                "/RL",
+                "HIGHEST",
+                "/F",
+            ])
+            .output()
+            .map_err(|e| format!("schtasks error: {e}"))?;
+        if !out.status.success() {
+            return Err("Не удалось создать задачу автозапуска".to_string());
+        }
+    } else {
+        let mut c = Command::new("schtasks");
+        c.creation_flags(0x0800_0000);
+        let _ = c
+            .args(["/Delete", "/TN", "SingLiteAutostart", "/F"])
+            .output();
+    }
+    Ok(())
+}
+
+pub fn set_uri_handler(enabled: bool) -> Result<(), String> {
+    let schemes = ["singlite", "vless", "happ", "hiddify", "v2raytun"];
+    let exe = std::env::current_exe().map_err(|e| format!("exe path error: {e}"))?;
+    let cmd_str = format!("\"{}\" \"%1\"", exe.to_string_lossy());
+    for scheme in schemes {
+        let base_sub = format!("Software\\Classes\\{scheme}");
+        if !enabled {
+            let wsub = to_wide(&base_sub);
+            unsafe {
+                RegDeleteTreeW(HKEY_CURRENT_USER, wsub.as_ptr());
+            }
+            continue;
+        }
+        let cmd_sub = format!("{base_sub}\\shell\\open\\command");
+        let mut base_key: HKEY = null_mut();
+        let rc = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                to_wide(&base_sub).as_ptr(),
+                0,
+                null_mut(),
+                0,
+                KEY_WRITE,
+                null(),
+                &mut base_key,
+                null_mut(),
+            )
+        };
+        if rc == 0 {
+            let _ = reg_write_string(base_key, "", &format!("URL:SingLite {scheme}"));
+            let _ = reg_write_string(base_key, "URL Protocol", "");
+            unsafe { RegCloseKey(base_key) };
+        }
+        let mut cmd_key: HKEY = null_mut();
+        let rc2 = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                to_wide(&cmd_sub).as_ptr(),
+                0,
+                null_mut(),
+                0,
+                KEY_WRITE,
+                null(),
+                &mut cmd_key,
+                null_mut(),
+            )
+        };
+        if rc2 == 0 {
+            let _ = reg_write_string(cmd_key, "", &cmd_str);
+            unsafe { RegCloseKey(cmd_key) };
+        }
+    }
+    Ok(())
+}
+
+const KILL_SWITCH_RULE: &str = "SingLiteKillSwitchBlock";
+
+pub fn set_tun_kill_switch_block(block: bool) {
+    let mut del = Command::new("netsh");
+    del.creation_flags(0x0800_0000);
+    let _ = del
+        .args(["advfirewall", "firewall", "delete", "rule", &format!("name={KILL_SWITCH_RULE}")])
+        .output();
+    if block {
+        // Block non-LAN outbound IPv4/IPv6 ranges when TUN core crashes so real IP does not leak.
+        let mut add = Command::new("netsh");
+        add.creation_flags(0x0800_0000);
+        let _ = add
+            .args([
+                "advfirewall",
+                "firewall",
+                "add",
+                "rule",
+                &format!("name={KILL_SWITCH_RULE}"),
+                "dir=out",
+                "action=block",
+                "remoteip=1.0.0.0-9.255.255.255,11.0.0.0-126.255.255.255,128.0.0.0-172.15.255.255,172.32.0.0-192.167.255.255,192.169.0.0-223.255.255.255",
+                "profile=any",
+            ])
+            .output();
+    }
+}
+
+pub fn copy_to_clipboard(text: &str) -> bool {
+    let wide = to_wide(text);
+    let bytes_len = wide.len() * std::mem::size_of::<u16>();
+    unsafe {
+        if OpenClipboard(null_mut()) == 0 {
+            return false;
+        }
+        EmptyClipboard();
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes_len);
+        if hmem.is_null() {
+            CloseClipboard();
+            return false;
+        }
+        let ptr = GlobalLock(hmem) as *mut u16;
+        if !ptr.is_null() {
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+            GlobalUnlock(hmem);
+            SetClipboardData(13, hmem as HANDLE); // CF_UNICODETEXT
+        }
+        CloseClipboard();
+    }
+    true
+}
+
+pub fn open_folder_in_explorer(path: &Path) {
+    let _ = fs::create_dir_all(path);
+    let verb = to_wide("open");
+    let target = to_wide(&path.to_string_lossy());
+    unsafe {
+        ShellExecuteW(null_mut(), verb.as_ptr(), target.as_ptr(), null(), null(), 1);
+    }
+}
+
+fn dib_pixels_to_qr(w: i32, h: i32, bit_count: u16, pixels: &[u8]) -> Option<String> {
+    if w <= 0 || bit_count != 24 && bit_count != 32 {
+        return None;
+    }
+    let width = w as usize;
+    let abs_h = h.unsigned_abs() as usize;
+    if abs_h == 0 {
+        return None;
+    }
+    let bpp = (bit_count / 8) as usize;
+    let stride = (width * bpp + 3) & !3;
+    if pixels.len() < stride * abs_h {
+        return None;
+    }
+    let top_down = h < 0;
+    let mut luma = vec![255u8; width * abs_h];
+    for y in 0..abs_h {
+        let src_y = if top_down { y } else { abs_h - 1 - y };
+        let row = &pixels[src_y * stride..src_y * stride + width * bpp];
+        for x in 0..width {
+            let p = &row[x * bpp..x * bpp + bpp];
+            let lum = ((p[2] as u16 * 77 + p[1] as u16 * 150 + p[0] as u16 * 29) >> 8) as u8;
+            luma[y * width + x] = lum;
+        }
+    }
+    decode_qr_luma(width as u32, abs_h as u32, &luma)
+}
+
+pub fn read_clipboard_text_or_qr() -> Option<String> {
+    unsafe {
+        if OpenClipboard(null_mut()) == 0 {
+            return None;
+        }
+        let text_h = GetClipboardData(13); // CF_UNICODETEXT
+        if !text_h.is_null() {
+            let ptr = GlobalLock(text_h) as *const u16;
+            if !ptr.is_null() {
+                let mut len = 0usize;
+                while *ptr.add(len) != 0 && len < 262_144 {
+                    len += 1;
+                }
+                let s = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+                GlobalUnlock(text_h);
+                if !s.trim().is_empty() {
+                    CloseClipboard();
+                    return Some(s.trim().to_string());
+                }
+            }
+        }
+        let dib_h = GetClipboardData(8); // CF_DIB
+        let mut qr_res = None;
+        if !dib_h.is_null() {
+            let size = GlobalSize(dib_h);
+            let ptr = GlobalLock(dib_h) as *const u8;
+            if !ptr.is_null() && size >= std::mem::size_of::<BITMAPINFOHEADER>() {
+                let bytes = std::slice::from_raw_parts(ptr, size);
+                let hdr = &*(ptr as *const BITMAPINFOHEADER);
+                let hdr_sz = hdr.biSize as usize;
+                let offset = if hdr.biCompression == 3 && hdr_sz == 40 {
+                    hdr_sz + 12
+                } else {
+                    hdr_sz
+                };
+                if offset < bytes.len() {
+                    qr_res = dib_pixels_to_qr(hdr.biWidth, hdr.biHeight, hdr.biBitCount, &bytes[offset..]);
+                }
+                GlobalUnlock(dib_h);
+            }
+        }
+        CloseClipboard();
+        qr_res
+    }
+}
+
+pub fn capture_screen_qr() -> Option<String> {
+    unsafe {
+        let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let hdc_screen = GetDC(null_mut());
+        if hdc_screen.is_null() {
+            return None;
+        }
+        let hdc_mem = CreateCompatibleDC(hdc_screen);
+        let hbmp = CreateCompatibleBitmap(hdc_screen, w, h);
+        let mut out = None;
+        if !hdc_mem.is_null() && !hbmp.is_null() {
+            let old = SelectObject(hdc_mem, hbmp as _);
+            BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, x, y, SRCCOPY);
+            SelectObject(hdc_mem, old);
+            let mut bmi: BITMAPINFO = std::mem::zeroed();
+            bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            bmi.bmiHeader.biWidth = w;
+            bmi.bmiHeader.biHeight = -h; // top-down
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
+            if GetDIBits(
+                hdc_mem,
+                hbmp,
+                0,
+                h as u32,
+                pixels.as_mut_ptr() as *mut _,
+                &mut bmi,
+                DIB_RGB_COLORS,
+            ) > 0
+            {
+                let mut luma = vec![255u8; (w as usize) * (h as usize)];
+                for (i, chunk) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                    luma[i] = ((chunk[2] as u16 * 77 + chunk[1] as u16 * 150 + chunk[0] as u16 * 29) >> 8) as u8;
+                }
+                out = decode_qr_luma(w as u32, h as u32, &luma);
+            }
+        }
+        if !hbmp.is_null() {
+            DeleteObject(hbmp as _);
+        }
+        if !hdc_mem.is_null() {
+            DeleteDC(hdc_mem);
+        }
+        ReleaseDC(null_mut(), hdc_screen);
+        out
+    }
 }
 
 // --- Lightweight Win32 Tray Icon ---

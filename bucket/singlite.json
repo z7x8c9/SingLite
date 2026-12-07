@@ -1,0 +1,24 @@
+{
+  "version": "0.1.2",
+  "description": "Windows GUI client for sing-box with separated background daemon and unloadable Slint UI",
+  "homepage": "https://github.com/z7x8c9/SingLite",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/z7x8c9/SingLite/releases/download/v0.1.2/singlite.exe",
+      "bin": "singlite.exe"
+    }
+  },
+  "persist": "data",
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/z7x8c9/SingLite/releases/download/v$version/singlite.exe",
+        "hash": {
+          "url": "$url.sha256"
+        }
+      }
+    }
+  }
+}

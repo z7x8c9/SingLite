@@ -1,6 +1,7 @@
 use crate::config::{
     AppConfig, DnsPreset, NodeConfig, Profile, ProfileKind, Protocol, ProxyMode, RoutingMode,
-    Settings, TlsMode, Transport, TunAppMode, adguard_rules_path, data_dir, split_app_rules,
+    Settings, TlsMode, Transport, TunAppMode, adguard_rules_path, data_dir, rulesets_dir,
+    split_app_rules,
 };
 use serde_json::{Map, Value, json};
 use std::fs;
@@ -89,13 +90,22 @@ fn generate_structured_config(
     }
 
     let mut outbounds = Vec::new();
+    let mut endpoints = Vec::new();
     if nodes.len() == 1 {
-        outbounds.push(build_proxy_outbound(&nodes[0], "proxy"));
+        if nodes[0].protocol == Protocol::Wireguard {
+            endpoints.push(build_wireguard_endpoint(&nodes[0], "proxy"));
+        } else {
+            outbounds.push(build_proxy_outbound(&nodes[0], "proxy"));
+        }
     } else {
         let mut node_tags = Vec::with_capacity(nodes.len());
         for (i, n) in nodes.iter().enumerate() {
             let tag = format!("n{i}");
-            outbounds.push(build_proxy_outbound(n, &tag));
+            if n.protocol == Protocol::Wireguard {
+                endpoints.push(build_wireguard_endpoint(n, &tag));
+            } else {
+                outbounds.push(build_proxy_outbound(n, &tag));
+            }
             node_tags.push(tag);
         }
         let mut selector_outbounds = Vec::with_capacity(node_tags.len() + 1);
@@ -219,6 +229,33 @@ fn generate_structured_config(
         }));
     }
 
+    // Preconfigured community .srs rule-sets cached under data/rulesets/
+    for key in &settings.geosite_rules {
+        for (tag, action) in preset_tags_for_key(key) {
+            let path = ruleset_path(tag);
+            if !path.is_file() {
+                continue;
+            }
+            rule_sets.push(json!({
+                "tag": tag,
+                "type": "local",
+                "format": "binary",
+                "path": path.to_string_lossy()
+            }));
+            if *action == "reject" {
+                route_rules.push(json!({
+                    "rule_set": tag,
+                    "action": "reject"
+                }));
+            } else {
+                route_rules.push(json!({
+                    "rule_set": tag,
+                    "outbound": action
+                }));
+            }
+        }
+    }
+
     let is_tun = settings.proxy_mode == ProxyMode::Tun;
     let tun_whitelist = is_tun && settings.tun_app_mode == TunAppMode::Whitelist;
     if is_tun {
@@ -281,7 +318,7 @@ fn generate_structured_config(
         m.insert("rule_set".to_string(), Value::Array(rule_sets));
     }
 
-    json!({
+    let mut root = json!({
         "log": {
             "level": "info",
             "timestamp": true
@@ -301,7 +338,13 @@ fn generate_structured_config(
                 "secret": clash_secret
             }
         }
-    })
+    });
+    if !endpoints.is_empty()
+        && let Some(m) = root.as_object_mut()
+    {
+        m.insert("endpoints".to_string(), Value::Array(endpoints));
+    }
+    root
 }
 
 fn split_rules(items: &[String]) -> (Vec<String>, Vec<String>) {
@@ -415,6 +458,10 @@ fn build_proxy_outbound(node: &NodeConfig, tag: &str) -> Value {
             if !node.password.is_empty() {
                 map.insert("password".to_string(), json!(node.password));
             }
+        }
+        Protocol::Wireguard => {
+            // WireGuard is emitted in top-level `endpoints` on sing-box 1.11+.
+            map.insert("type".to_string(), json!("direct"));
         }
     }
 
@@ -741,6 +788,192 @@ pub fn sync_adguard_blocklist() -> Result<usize, String> {
     Ok(count)
 }
 
+fn build_wireguard_endpoint(node: &NodeConfig, tag: &str) -> Value {
+    let addrs = if node.local_address.is_empty() {
+        vec!["10.0.0.2/32".to_string()]
+    } else {
+        node.local_address.clone()
+    };
+    let mut peer = json!({
+        "address": node.server,
+        "port": node.port,
+        "public_key": node.peer_public_key,
+        "allowed_ips": ["0.0.0.0/0", "::/0"]
+    });
+    if let Some(p) = peer.as_object_mut() {
+        if !node.preshared_key.is_empty() {
+            p.insert("pre_shared_key".to_string(), json!(node.preshared_key));
+        }
+        if !node.reserved.is_empty() {
+            p.insert("reserved".to_string(), json!(node.reserved));
+        }
+    }
+    let mut ep = json!({
+        "type": "wireguard",
+        "tag": tag,
+        "system": false,
+        "address": addrs,
+        "private_key": node.password,
+        "peers": [peer]
+    });
+    if let Some(mtu) = node.mtu
+        && let Some(m) = ep.as_object_mut()
+    {
+        m.insert("mtu".to_string(), json!(mtu));
+    }
+    ep
+}
+
+pub fn preset_tags_for_key(key: &str) -> &'static [(&'static str, &'static str)] {
+    match key {
+        "ru" => &[
+            ("geosite-category-ru", "direct"),
+            ("geoip-ru", "direct"),
+        ],
+        "ads" => &[("geosite-category-ads-all", "reject")],
+        "youtube" => &[("geosite-youtube", "proxy")],
+        "discord" => &[("geosite-discord", "proxy")],
+        "openai" => &[("geosite-openai", "proxy")],
+        _ => &[],
+    }
+}
+
+pub fn ruleset_path(tag: &str) -> PathBuf {
+    rulesets_dir().join(format!("{tag}.srs"))
+}
+
+fn ruleset_download_url(tag: &str) -> String {
+    if tag.starts_with("geoip-") {
+        format!("https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/{tag}.srs")
+    } else {
+        format!("https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/{tag}.srs")
+    }
+}
+
+pub fn sync_selected_rulesets(keys: &[String]) -> Result<usize, String> {
+    let dir = rulesets_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("Не удалось создать папку rulesets: {e}"))?;
+    let agent = ureq::Agent::new_with_config(
+        ureq::config::Config::builder()
+            .timeout_global(Some(Duration::from_secs(20)))
+            .build(),
+    );
+    let mut downloaded = 0usize;
+    for key in keys {
+        for (tag, _) in preset_tags_for_key(key) {
+            let dest = ruleset_path(tag);
+            let url = ruleset_download_url(tag);
+            let bytes = agent
+                .get(&url)
+                .header("User-Agent", "SingLite")
+                .call()
+                .map_err(|e| format!("Ошибка загрузки {tag}: {e}"))?
+                .body_mut()
+                .with_config()
+                .limit(20 * 1024 * 1024)
+                .read_to_vec()
+                .map_err(|e| format!("Ошибка чтения {tag}: {e}"))?;
+            let tmp = dest.with_extension("srs.tmp");
+            fs::write(&tmp, &bytes).map_err(|e| format!("Ошибка записи {tag}: {e}"))?;
+            fs::rename(&tmp, &dest).map_err(|e| format!("Ошибка сохранения {tag}: {e}"))?;
+            downloaded += 1;
+        }
+    }
+    Ok(downloaded)
+}
+
+pub fn query_clash_connections(clash_port: u16, clash_secret: &str) -> Result<Value, String> {
+    let url = format!("http://127.0.0.1:{clash_port}/connections");
+    let agent = ureq::Agent::new_with_config(
+        ureq::config::Config::builder()
+            .timeout_global(Some(Duration::from_secs(2)))
+            .build(),
+    );
+    let body = agent
+        .get(&url)
+        .header("Authorization", &format!("Bearer {clash_secret}"))
+        .call()
+        .map_err(|e| format!("Clash API error: {e}"))?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("Clash read error: {e}"))?;
+    let v: Value = serde_json::from_str(&body).map_err(|e| format!("Clash JSON error: {e}"))?;
+    let items: Vec<Value> = v
+        .get("connections")
+        .and_then(|c| c.as_array())
+        .map(|arr| {
+            arr.iter()
+                .rev()
+                .take(40)
+                .map(|conn| {
+                    let md = &conn["metadata"];
+                    let host = md["host"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| md["destinationIP"].as_str())
+                        .unwrap_or("?");
+                    let port = md["destinationPort"].as_str().unwrap_or("");
+                    let proc_path = md["processPath"].as_str().unwrap_or("");
+                    let proc_name = Path::new(proc_path)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("-");
+                    let chains: Vec<&str> = conn["chains"]
+                        .as_array()
+                        .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+                        .unwrap_or_default();
+                    json!({
+                        "process": proc_name,
+                        "host": if port.is_empty() { host.to_string() } else { format!("{host}:{port}") },
+                        "chain": chains.last().copied().unwrap_or("direct"),
+                        "upload": conn["upload"].as_u64().unwrap_or(0),
+                        "download": conn["download"].as_u64().unwrap_or(0),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(json!({ "connections": items }))
+}
+
+pub fn run_network_diagnostics(
+    active_profile: Option<&Profile>,
+    is_admin: bool,
+    core_path: Option<&Path>,
+    core_ver: Option<&str>,
+) -> Value {
+    let mut checks = Vec::new();
+    checks.push(json!({
+        "name": "Ядро sing-box",
+        "ok": core_path.is_some(),
+        "detail": core_ver.unwrap_or("не найдено")
+    }));
+    checks.push(json!({
+        "name": "Права TUN",
+        "ok": is_admin,
+        "detail": if is_admin { "Администратор (TUN доступен)" } else { "Обычный пользователь (доступен System Proxy)" }
+    }));
+    let dns_ok = ("google.com", 443u16).to_socket_addrs().is_ok_and(|mut it| it.next().is_some());
+    checks.push(json!({
+        "name": "Системный DNS",
+        "ok": dns_ok,
+        "detail": if dns_ok { "google.com резолвится" } else { "Ошибка разрешения имён" }
+    }));
+    if let Some(p) = active_profile {
+        let ms = tcp_ping(p);
+        checks.push(json!({
+            "name": format!("Профиль: {}", p.name),
+            "ok": ms.is_some(),
+            "detail": match ms {
+                Some(v) => format!("TCP OK · {v} ms"),
+                None => "Таймаут TCP подключения".to_string(),
+            }
+        }));
+    }
+    json!({ "checks": checks })
+}
+
 fn ping_addr(host: &str, port: u16) -> Option<u32> {
     let addr = (host, port).to_socket_addrs().ok()?.next()?;
     let start = Instant::now();
@@ -858,5 +1091,22 @@ mod tests {
         let raw = "! Title: AdGuard\n||doubleclick.net^\n||bad.example.com^$important\n||tracker-1.io^\n127.0.0.1 localhost\n";
         let domains = parse_adguard_filter_domains(raw);
         assert_eq!(domains, vec!["doubleclick.net", "tracker-1.io"]);
+    }
+
+    #[test]
+    fn generates_wireguard_endpoint_and_ruleset_entries() {
+        let mut app = AppConfig::default();
+        app.settings.geosite_rules = vec!["ads".into(), "ru".into()];
+        let prof = crate::parser::parse_wireguard_conf(
+            "[Interface]\nPrivateKey = priv=\nAddress = 10.0.0.2/32\nMTU = 1400\n[Peer]\nPublicKey = pub=\nEndpoint = wg.example.com:51820",
+            None,
+            Some("WGTest"),
+        )
+        .unwrap();
+        let cfg = build_runtime_config(&app, &prof, 19090, "sec").unwrap();
+        assert_eq!(cfg["endpoints"][0]["type"], "wireguard");
+        assert_eq!(cfg["endpoints"][0]["tag"], "proxy");
+        assert_eq!(cfg["endpoints"][0]["mtu"], 1400);
+        assert_eq!(preset_tags_for_key("ru").len(), 2);
     }
 }
