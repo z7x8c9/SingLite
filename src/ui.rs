@@ -573,6 +573,32 @@ fn refresh_ip_async(shared: &Arc<UiShared>, weak: slint::Weak<MainWindow>) {
     });
 }
 
+pub(crate) fn status_lock_variant(conn_code: i32, has_error: bool) -> PadlockVariant {
+    match conn_code {
+        2 => PadlockVariant::Closed,
+        1 => PadlockVariant::Connecting,
+        _ if has_error => PadlockVariant::Failed,
+        _ => PadlockVariant::Open,
+    }
+}
+
+pub(crate) fn apply_initial_window_chrome(shared: &Arc<UiShared>, title: &'static str) -> Timer {
+    let apply_now = |v: PadlockVariant| {
+        apply_padlock_window_icon_variant(title, v);
+        apply_window_rounding(title);
+    };
+    let cur = shared.last_lock_variant.lock().unwrap().unwrap_or(PadlockVariant::Open);
+    apply_now(cur);
+    let sh_init = Arc::clone(shared);
+    let timer = Timer::default();
+    timer.start(TimerMode::SingleShot, Duration::from_millis(80), move || {
+        let v = sh_init.last_lock_variant.lock().unwrap().unwrap_or(PadlockVariant::Open);
+        apply_padlock_window_icon_variant(title, v);
+        apply_window_rounding(title);
+    });
+    timer
+}
+
 fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
     let weak = ui.as_weak();
     let conn_code = match st.status.as_str() {
@@ -580,12 +606,7 @@ fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
         "connecting" => 1,
         _ => 0,
     };
-    let lock_variant = match conn_code {
-        2 => PadlockVariant::Closed,
-        1 => PadlockVariant::Connecting,
-        _ if st.error.is_some() => PadlockVariant::Failed,
-        _ => PadlockVariant::Open,
-    };
+    let lock_variant = status_lock_variant(conn_code, st.error.is_some());
 
     let en = st.config.settings.lang == "en";
     ui.set_en_lang(en);
@@ -2581,13 +2602,7 @@ pub fn run_ui_window() -> Result<(), String> {
 
     refresh_async(&shared, ui.as_weak(), false);
     ui.show().map_err(|e| format!("Slint show error: {e}"))?;
-    apply_padlock_window_icon_variant("SingLite — VPN клиент", PadlockVariant::Open);
-    apply_window_rounding("SingLite — VPN клиент");
-    let init_icon_timer = Timer::default();
-    init_icon_timer.start(TimerMode::SingleShot, Duration::from_millis(80), move || {
-        apply_padlock_window_icon_variant("SingLite — VPN клиент", PadlockVariant::Open);
-        apply_window_rounding("SingLite — VPN клиент");
-    });
+    let _init_icon_timer = apply_initial_window_chrome(&shared, "SingLite — VPN клиент");
     slint::run_event_loop().map_err(|e| format!("Slint event loop error: {e}"))?;
     Ok(())
 }
@@ -2670,8 +2685,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        Subscription, append_unique_exe, extract_country, extract_country_lang,
-        extract_first_emoji_hex, format_sub_meta,
+        PadlockVariant, Subscription, append_unique_exe, extract_country, extract_country_lang,
+        extract_first_emoji_hex, format_sub_meta, status_lock_variant,
     };
     use std::path::Path;
 
@@ -2721,5 +2736,14 @@ mod tests {
         assert_eq!(extract_country("Germany Fast 1"), "Германия");
         assert_eq!(extract_country("Custom Node"), "Прочее");
         assert_eq!(extract_country_lang("🇳🇱 Amsterdam #2", true), "Netherlands");
+    }
+
+    #[test]
+    fn maps_status_to_lock_variant() {
+        assert_eq!(status_lock_variant(0, false), PadlockVariant::Open);
+        assert_eq!(status_lock_variant(0, true), PadlockVariant::Failed);
+        assert_eq!(status_lock_variant(1, false), PadlockVariant::Connecting);
+        assert_eq!(status_lock_variant(2, false), PadlockVariant::Closed);
+        assert_eq!(status_lock_variant(2, true), PadlockVariant::Closed);
     }
 }

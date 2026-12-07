@@ -1,11 +1,12 @@
 use crate::config::{AppConfig, ProfileKind, ProxyMode, RoutingMode, themes_dir};
 use crate::ui::{
-    ApiStatus, UiShared, describe_node_parts, describe_profile_lang, extract_country_lang,
-    extract_first_emoji_hex, fmt_bytes, fmt_rate, format_sub_meta, reload_ui_process,
+    ApiStatus, UiShared, apply_initial_window_chrome, describe_node_parts,
+    describe_profile_lang, extract_country_lang, extract_first_emoji_hex, fmt_bytes, fmt_rate,
+    format_sub_meta, reload_ui_process, status_lock_variant,
 };
 use crate::win::{
-    capture_screen_qr, copy_to_clipboard, minimize_window, open_folder_in_explorer,
-    read_clipboard_text_or_qr, toggle_window_maximize,
+    apply_padlock_window_icon_variant, capture_screen_qr, copy_to_clipboard, minimize_window,
+    open_folder_in_explorer, read_clipboard_text_or_qr, toggle_window_maximize,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -154,6 +155,14 @@ fn push_status_to_custom(inst: &ComponentInstance, shared: &Arc<UiShared>, st: &
         "connecting" => 1,
         _ => 0,
     };
+    let lock_variant = status_lock_variant(conn_code, st.error.is_some());
+    {
+        let mut last_v = shared.last_lock_variant.lock().unwrap();
+        if *last_v != Some(lock_variant) {
+            *last_v = Some(lock_variant);
+            apply_padlock_window_icon_variant("SingLite — Custom", lock_variant);
+        }
+    }
     set_prop_i32(inst, "conn_status", conn_code);
     let st_title = match (conn_code, en) {
         (2, true) => "Connected",
@@ -724,6 +733,7 @@ pub(crate) fn run_custom_ui_window(
 
     refresh_custom_async(shared, inst.as_weak());
     inst.show().map_err(|e| format!("Custom UI show error: {e}"))?;
+    let _init_icon_timer = apply_initial_window_chrome(shared, "SingLite — Custom");
     slint::run_event_loop().map_err(|e| format!("Custom UI loop error: {e}"))?;
     Ok(())
 }

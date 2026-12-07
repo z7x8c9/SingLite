@@ -57,12 +57,13 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DispatchMessageW, EnumThreadWindows, FindWindowW, GetCursorPos,
-    GetMessageW, GetSystemMetrics, GetWindowTextLengthW, HICON, ICON_BIG, ICON_SMALL, ICONINFO,
-    IsWindowVisible, IsZoomed, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_MAXIMIZE, SW_MINIMIZE,
-    SW_RESTORE, SendMessageW, SetForegroundWindow, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    DestroyIcon, DestroyMenu, DispatchMessageW, EnumThreadWindows, FindWindowW, GCLP_HICON,
+    GCLP_HICONSM, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowTextLengthW, HICON,
+    ICON_BIG, ICON_SMALL, ICONINFO, IsWindowVisible, IsZoomed, MF_CHECKED, MF_GRAYED,
+    MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SM_CXICON, SM_CXSMICON, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SendMessageW,
+    SetClassLongPtrW, SetForegroundWindow, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
     TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_COMMAND,
     WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETICON, WNDCLASSW,
 };
@@ -159,11 +160,6 @@ unsafe extern "system" fn enum_thread_wnd_cb(hwnd: HWND, lparam: LPARAM) -> i32 
 }
 
 fn find_ui_hwnd(title_fallback: &str) -> HWND {
-    let title = to_wide(title_fallback);
-    let by_title = unsafe { FindWindowW(null(), title.as_ptr()) };
-    if !by_title.is_null() {
-        return by_title;
-    }
     let mut found: HWND = null_mut();
     unsafe {
         EnumThreadWindows(
@@ -172,12 +168,16 @@ fn find_ui_hwnd(title_fallback: &str) -> HWND {
             &mut found as *mut HWND as LPARAM,
         );
     }
-    found
+    if !found.is_null() {
+        return found;
+    }
+    let title = to_wide(title_fallback);
+    unsafe { FindWindowW(null(), title.as_ptr()) }
 }
 
 pub fn apply_padlock_window_icon_variant(title_str: &str, variant: PadlockVariant) {
     thread_local! {
-        static HICONS: std::cell::RefCell<[Option<isize>; 4]> = const { std::cell::RefCell::new([None; 4]) };
+        static HICONS: std::cell::RefCell<[Option<(isize, isize)>; 4]> = const { std::cell::RefCell::new([None; 4]) };
     }
     let idx = match variant {
         PadlockVariant::Open => 0,
@@ -185,21 +185,26 @@ pub fn apply_padlock_window_icon_variant(title_str: &str, variant: PadlockVarian
         PadlockVariant::Closed => 2,
         PadlockVariant::Failed => 3,
     };
-    let hicon = HICONS.with(|cell| {
+    let (hbig, hsmall) = HICONS.with(|cell| {
         let mut arr = cell.borrow_mut();
-        if let Some(h) = arr[idx] {
-            h as HICON
+        if let Some((b, s)) = arr[idx] {
+            (b as HICON, s as HICON)
         } else {
-            let h = create_padlock_hicon(variant);
-            arr[idx] = Some(h as isize);
-            h
+            let big_sz = unsafe { GetSystemMetrics(SM_CXICON) }.max(32);
+            let small_sz = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+            let b = create_padlock_hicon_sized(variant, big_sz);
+            let s = create_padlock_hicon_sized(variant, small_sz);
+            arr[idx] = Some((b as isize, s as isize));
+            (b, s)
         }
     });
     let hwnd = find_ui_hwnd(title_str);
-    if !hwnd.is_null() && !hicon.is_null() {
+    if !hwnd.is_null() && !hbig.is_null() && !hsmall.is_null() {
         unsafe {
-            SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, hicon as isize);
-            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, hicon as isize);
+            SetClassLongPtrW(hwnd, GCLP_HICON, hbig as isize);
+            SetClassLongPtrW(hwnd, GCLP_HICONSM, hsmall as isize);
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, hbig as isize);
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, hsmall as isize);
         }
     }
 }
@@ -890,7 +895,10 @@ thread_local! {
 }
 
 fn create_padlock_hicon(variant: PadlockVariant) -> HICON {
-    let size: i32 = 32;
+    create_padlock_hicon_sized(variant, 32)
+}
+
+fn create_padlock_hicon_sized(variant: PadlockVariant, size: i32) -> HICON {
     let rgba = render_padlock_rgba(size, variant);
     let mut pixels = vec![0u32; (size * size) as usize];
     for i in 0..pixels.len() {

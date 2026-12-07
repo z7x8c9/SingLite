@@ -9,7 +9,7 @@ use std::process::Command;
 fn build_ico_bytes(sizes: &[i32]) -> Vec<u8> {
     let mut entries = Vec::with_capacity(sizes.len());
     for &sz in sizes {
-        let rgba = render_padlock_rgba(sz, PadlockVariant::Closed);
+        let rgba = render_padlock_rgba(sz, PadlockVariant::Open);
         let mut dib = Vec::with_capacity(40 + (sz * sz * 4) as usize + ((sz / 8) * sz) as usize);
         // BITMAPINFOHEADER
         dib.extend_from_slice(&40u32.to_le_bytes());
