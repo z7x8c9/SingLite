@@ -147,12 +147,18 @@ global Tr {
     out property <string> empty-profiles: en ? "No profiles yet. Open Profiles tab and paste a link or JSON." : "Нет профилей. Перейдите во вкладку «Профили» и вставьте ссылку или JSON.";
 
     out property <string> btn-new-manual: en ? "Create manual" : "Создать вручную";
-    out property <string> quick-import: en ? "Quick import (links, base64, .conf or JSON)" : "Быстрый импорт (ссылки, base64, .conf или JSON)";
+    out property <string> quick-import: en ? "Quick import" : "Быстрый импорт";
+    out property <string> quick-import-sub: en ? "Paste links, base64, WireGuard .conf or Xray/sing-box JSON" : "Ссылки, base64, WireGuard .conf или Xray/sing-box JSON";
     out property <string> import-ph: en ? "vless://..., WireGuard [Interface] or JSON" : "vless://..., WireGuard .conf или JSON";
     out property <string> btn-import: en ? "Import" : "Импортировать";
-    out property <string> btn-from-file: en ? "Load .json/.conf" : "Загрузить .json/.conf";
-    out property <string> btn-from-clip: en ? "Clipboard / QR" : "Из буфера / QR";
-    out property <string> btn-screen-qr: en ? "Scan screen QR" : "QR с экрана";
+    out property <string> btn-from-file: en ? "File .json/.conf" : "Файл .json/.conf";
+    out property <string> btn-from-clip: en ? "Clipboard" : "Буфер";
+    out property <string> btn-screen-qr: en ? "Screen QR" : "QR экрана";
+    out property <string> search-ph: en ? "Search by name, country or host…" : "Поиск по названию, стране или адресу…";
+    out property <string> btn-show-more: en ? "Show more" : "Показать ещё";
+    out property <string> no-search-match: en ? "No servers match your search." : "По запросу серверы не найдены.";
+    out property <string> btn-check-update: en ? "Check" : "Проверить";
+    out property <string> upd-core-busy: en ? "Updating core…" : "Загрузка ядра…";
     out property <string> btn-qr: "QR";
     out property <string> btn-copy: en ? "Copy" : "Копировать";
     out property <string> subs: en ? "Subscriptions" : "Подписки";
@@ -1096,22 +1102,15 @@ component ProfileRow inherits Rectangle {
             }
         }
 
-        if item.is_group : Rectangle {
+        if item.is_group && item.expanded : Rectangle {
             clip: true;
-            height: item.expanded ? nodes_drawer.preferred-height : 0px;
-            opacity: item.expanded ? 1.0 : 0.0;
-            animate height { duration: 250ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-            animate opacity { duration: 180ms; easing: ease-out; }
 
             nodes_drawer := VerticalLayout {
-                x: 0px;
-                y: item.expanded ? 0px : -14px;
                 width: parent.width;
                 padding-left: 12px;
                 padding-right: 10px;
                 padding-bottom: 10px;
                 spacing: 5px;
-                animate y { duration: 250ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
                 Rectangle { height: 1px; background: Theme.border; }
                 for n in item.nodes : Rectangle {
@@ -1255,13 +1254,12 @@ component ResizeHandle inherits TouchArea {
 
 export component MainWindow inherits Window {
     title: "SingLite — VPN клиент";
-    icon: root.brand_icon;
     no-frame: true;
     default-font-family: "Onest";
-    preferred-width: 950px;
-    preferred-height: 660px;
-    min-width: 760px;
-    min-height: 520px;
+    preferred-width: 980px;
+    preferred-height: 680px;
+    min-width: 920px;
+    min-height: 600px;
     background: Theme.bg;
 
     in-out property <bool> dark_mode <=> Theme.dark;
@@ -1333,6 +1331,12 @@ export component MainWindow inherits Window {
 
     in-out property <[ProfileItem]> profiles;
     in-out property <[SubItem]> subscriptions;
+    in-out property <string> server_search: "";
+    in-out property <int> profiles_total: 0;
+    in-out property <bool> profiles_has_more: false;
+    in-out property <int> app_update_state: 0; // 0=idle/ok, 1=checking, 2=available, 3=updating, 4=error
+    in-out property <string> app_update_label: "";
+    in-out property <bool> core_updating: false;
 
     in-out property <string> import_text;
     in-out property <string> sub_name;
@@ -1415,7 +1419,10 @@ export component MainWindow inherits Window {
     callback update-subscription(string);
     callback delete-subscription(string);
     callback install-core();
+    callback check-app-update();
     callback update-app();
+    callback search-changed(string);
+    callback load-more-profiles();
     callback elevate-app();
     callback preview-runtime-json();
     callback open-edit-modal(string);
@@ -1580,6 +1587,69 @@ export component MainWindow inherits Window {
                         }
 
                         Rectangle { vertical-stretch: 1; }
+
+                        // Sidebar update status bar
+                        Rectangle {
+                            height: 36px;
+                            border-radius: Theme.r-row;
+                            background: root.app_update_state == 2
+                                ? Theme.accent-soft
+                                : (!root.core_installed ? Theme.warn-bg : Theme.surface-sub);
+                            border-width: 1px;
+                            border-color: root.app_update_state == 2
+                                ? Theme.accent-ring
+                                : (!root.core_installed ? Theme.warn-border : Theme.glass-rim);
+
+                            upd_ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    if root.app_update_state == 2 {
+                                        root.update-app();
+                                    } else if !root.core_installed {
+                                        root.switch-tab(3);
+                                        root.install-core();
+                                    } else {
+                                        root.switch-tab(3);
+                                        root.check-app-update();
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 7px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 7px;
+                                        height: 7px;
+                                        border-radius: 3.5px;
+                                        background: root.app_update_state == 2
+                                            ? Theme.accent
+                                            : (!root.core_installed
+                                                ? Theme.orange
+                                                : (root.app_update_state == 1 || root.app_update_state == 3 || root.core_updating
+                                                    ? Theme.accent
+                                                    : Theme.green-ink));
+                                    }
+                                }
+                                Text {
+                                    text: root.core_updating
+                                        ? Tr.upd-core-busy
+                                        : (root.app_update_label != ""
+                                            ? root.app_update_label
+                                            : (!root.core_installed ? Tr.core-missing : "v" + root.app_version));
+                                    font-size: 11.5px;
+                                    font-weight: root.app_update_state == 2 ? 600 : 500;
+                                    color: root.app_update_state == 2
+                                        ? Theme.ink
+                                        : (!root.core_installed ? Theme.orange : Theme.slate);
+                                    overflow: elide;
+                                    min-width: 0;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
 
                         // Language Switcher (RU | EN)
                         SegSlide2 {
@@ -1892,7 +1962,20 @@ export component MainWindow inherits Window {
                                             spacing: 10px;
                                             HorizontalLayout {
                                                 alignment: space-between;
-                                                Text { text: Tr.servers; height: 32px; font-size: 14.5px; font-weight: 600; color: Theme.ink; vertical-alignment: center; }
+                                                spacing: 8px;
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    Text { text: Tr.servers; height: 32px; font-size: 14.5px; font-weight: 600; color: Theme.ink; vertical-alignment: center; }
+                                                    Text {
+                                                        text: root.server_search != ""
+                                                            ? "(" + profiles.length + " / " + root.profiles_total + ")"
+                                                            : "(" + root.profiles_total + ")";
+                                                        height: 32px;
+                                                        font-size: 12px;
+                                                        color: Theme.steel;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
                                                 HorizontalLayout {
                                                     spacing: 6px;
                                                     VerticalLayout {
@@ -1916,9 +1999,19 @@ export component MainWindow inherits Window {
                                                 }
                                             }
 
-                                            if profiles.length == 0 : Text {
+                                            if root.profiles_total > 0 : PillInput {
+                                                text <=> root.server_search;
+                                                placeholder: Tr.search-ph;
+                                                edited => { root.search-changed(root.server_search); }
+                                            }
+
+                                            if root.profiles_total == 0 : Text {
                                                 text: Tr.empty-profiles;
                                                 color: Theme.slate; font-size: 12.5px; wrap: word-wrap;
+                                            }
+                                            if root.profiles_total > 0 && profiles.length == 0 : Text {
+                                                text: Tr.no-search-match;
+                                                color: Theme.slate; font-size: 12.5px;
                                             }
 
                                             for p in profiles : ProfileRow {
@@ -1928,6 +2021,17 @@ export component MainWindow inherits Window {
                                                 select-clicked => { root.select-profile(p.id); }
                                                 toggle-expand-clicked => { root.toggle-expand-group(p.id); }
                                                 select-node-clicked(ni) => { root.select-group-node(p.id, ni); }
+                                            }
+
+                                            if root.profiles_has_more : HorizontalLayout {
+                                                alignment: center;
+                                                PillButton {
+                                                    label: Tr.btn-show-more + " (" + (root.profiles_total - profiles.length) + ")";
+                                                    px: 16px;
+                                                    min-h: 32px;
+                                                    font-sz: 12px;
+                                                    clicked => { root.load-more-profiles(); }
+                                                }
                                             }
                                         }
                                     }
@@ -1948,20 +2052,28 @@ export component MainWindow inherits Window {
 
                                     Card {
                                         VerticalLayout {
-                                            padding: 12px;
+                                            padding: 14px;
                                             spacing: 10px;
-                                            Text { text: Tr.quick-import; font-size: 14px; font-weight: 600; color: Theme.ink; }
+                                            VerticalLayout {
+                                                spacing: 2px;
+                                                Text { text: Tr.quick-import; font-size: 14.5px; font-weight: 600; color: Theme.ink; }
+                                                Text { text: Tr.quick-import-sub; font-size: 11.5px; color: Theme.steel; }
+                                            }
                                             MonoBox {
                                                 text <=> root.import_text;
-                                                height: 78px;
+                                                height: 82px;
                                                 placeholder: Tr.import-ph;
                                             }
                                             HorizontalLayout {
+                                                alignment: space-between;
                                                 spacing: 8px;
-                                                PillButton { label: Tr.btn-import; kind: 1; clicked => { root.import-profiles(root.import_text); } }
-                                                PillButton { label: Tr.btn-from-file; clicked => { root.import-from-file(); } }
-                                                PillButton { label: Tr.btn-from-clip; clicked => { root.import-clipboard(); } }
-                                                PillButton { label: Tr.btn-screen-qr; clicked => { root.import-screen-qr(); } }
+                                                PillButton { label: Tr.btn-import; kind: 1; px: 18px; min-h: 34px; clicked => { root.import-profiles(root.import_text); } }
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    PillButton { label: Tr.btn-from-file; px: 12px; min-h: 34px; font-sz: 12px; clicked => { root.import-from-file(); } }
+                                                    PillButton { label: Tr.btn-from-clip; px: 12px; min-h: 34px; font-sz: 12px; clicked => { root.import-clipboard(); } }
+                                                    PillButton { label: Tr.btn-screen-qr; px: 12px; min-h: 34px; font-sz: 12px; clicked => { root.import-screen-qr(); } }
+                                                }
                                             }
                                         }
                                     }
@@ -2008,7 +2120,16 @@ export component MainWindow inherits Window {
                                             spacing: 10px;
                                             HorizontalLayout {
                                                 alignment: space-between;
-                                                Text { text: Tr.all-servers + " (" + profiles.length + ")"; height: 32px; font-size: 14.5px; font-weight: 600; color: Theme.ink; vertical-alignment: center; }
+                                                Text {
+                                                    text: root.server_search != ""
+                                                        ? Tr.all-servers + " (" + profiles.length + " / " + root.profiles_total + ")"
+                                                        : Tr.all-servers + " (" + root.profiles_total + ")";
+                                                    height: 32px;
+                                                    font-size: 14.5px;
+                                                    font-weight: 600;
+                                                    color: Theme.ink;
+                                                    vertical-alignment: center;
+                                                }
                                                 HorizontalLayout {
                                                     spacing: 6px;
                                                     VerticalLayout {
@@ -2027,6 +2148,15 @@ export component MainWindow inherits Window {
                                                     }
                                                 }
                                             }
+                                            if root.profiles_total > 0 : PillInput {
+                                                text <=> root.server_search;
+                                                placeholder: Tr.search-ph;
+                                                edited => { root.search-changed(root.server_search); }
+                                            }
+                                            if root.profiles_total > 0 && profiles.length == 0 : Text {
+                                                text: Tr.no-search-match;
+                                                color: Theme.slate; font-size: 12.5px;
+                                            }
                                             for p in profiles : ProfileRow {
                                                 item: p;
                                                 show-actions: true;
@@ -2038,6 +2168,16 @@ export component MainWindow inherits Window {
                                                 delete-clicked => { root.delete-profile(p.id); }
                                                 toggle-expand-clicked => { root.toggle-expand-group(p.id); }
                                                 select-node-clicked(ni) => { root.select-group-node(p.id, ni); }
+                                            }
+                                            if root.profiles_has_more : HorizontalLayout {
+                                                alignment: center;
+                                                PillButton {
+                                                    label: Tr.btn-show-more + " (" + (root.profiles_total - profiles.length) + ")";
+                                                    px: 16px;
+                                                    min-h: 32px;
+                                                    font-sz: 12px;
+                                                    clicked => { root.load-more-profiles(); }
+                                                }
                                             }
                                         }
                                     }
@@ -2420,7 +2560,7 @@ export component MainWindow inherits Window {
                                     Card {
                                         VerticalLayout {
                                             padding: 16px;
-                                            spacing: 10px;
+                                            spacing: 12px;
                                             HorizontalLayout {
                                                 alignment: space-between;
                                                 HorizontalLayout {
@@ -2429,14 +2569,91 @@ export component MainWindow inherits Window {
                                                     Text { text: Tr.core-telemetry; font-size: 14.5px; font-weight: 600; color: Theme.ink; vertical-alignment: center; }
                                                     VerticalLayout { alignment: center; InfoBadge { tip: Tr.tip-core; show-tip(t, x, y) => { root.display-tip(t, x, y); } hide-tip => { root.hint_text = ""; } } }
                                                 }
-                                                Text { text: "v" + root.app_version + " · " + root.sys_info_line; font-size: 12px; font-weight: 500; color: Theme.slate; vertical-alignment: center; }
+                                                PillButton { label: Tr.btn-show-json; px: 12px; min-h: 28px; font-sz: 11.5px; clicked => { root.preview-runtime-json(); } }
                                             }
-                                            Text { text: root.core_path_info; font-family: Theme.mono; font-size: 11.5px; color: Theme.steel; overflow: elide; }
+                                            Rectangle { height: 1px; background: Theme.border; }
+                                            // SingLite App Update Row
                                             HorizontalLayout {
-                                                spacing: 8px;
-                                                PillButton { label: Tr.btn-update-core; clicked => { root.install-core(); } }
-                                                PillButton { label: Tr.btn-update-app; clicked => { root.update-app(); } }
-                                                PillButton { label: Tr.btn-show-json; clicked => { root.preview-runtime-json(); } }
+                                                alignment: space-between;
+                                                spacing: 10px;
+                                                VerticalLayout {
+                                                    spacing: 2px;
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0;
+                                                    HorizontalLayout {
+                                                        spacing: 8px;
+                                                        Text { text: "SingLite v" + root.app_version; font-size: 13px; font-weight: 600; color: Theme.ink; vertical-alignment: center; }
+                                                        if root.app_update_label != "" : Rectangle {
+                                                            height: 20px;
+                                                            border-radius: 10px;
+                                                            background: root.app_update_state == 2
+                                                                ? Theme.accent-soft
+                                                                : (root.app_update_state == 4 ? Theme.red-soft : Theme.green-soft);
+                                                            HorizontalLayout {
+                                                                padding-left: 8px;
+                                                                padding-right: 8px;
+                                                                Text {
+                                                                    text: root.app_update_label;
+                                                                    font-size: 11px;
+                                                                    font-weight: 500;
+                                                                    color: root.app_update_state == 2
+                                                                        ? Theme.ink
+                                                                        : (root.app_update_state == 4 ? Theme.red-ink : Theme.green-ink);
+                                                                    vertical-alignment: center;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    Text { text: "github.com/z7x8c9/SingLite"; font-family: Theme.mono; font-size: 11px; color: Theme.steel; overflow: elide; }
+                                                }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    HorizontalLayout {
+                                                        spacing: 6px;
+                                                        PillButton {
+                                                            label: Tr.btn-check-update;
+                                                            enabled: root.app_update_state != 1 && root.app_update_state != 3;
+                                                            px: 12px;
+                                                            min-h: 32px;
+                                                            font-sz: 12px;
+                                                            clicked => { root.check-app-update(); }
+                                                        }
+                                                        PillButton {
+                                                            label: Tr.btn-update-app;
+                                                            kind: root.app_update_state == 2 ? 1 : 0;
+                                                            enabled: root.app_update_state != 3;
+                                                            px: 12px;
+                                                            min-h: 32px;
+                                                            font-sz: 12px;
+                                                            clicked => { root.update-app(); }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border; }
+                                            // sing-box Core Update Row
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                spacing: 10px;
+                                                VerticalLayout {
+                                                    spacing: 2px;
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0;
+                                                    Text { text: root.sys_info_line; font-size: 13px; font-weight: 500; color: Theme.ink; overflow: elide; }
+                                                    Text { text: root.core_path_info; font-family: Theme.mono; font-size: 11px; color: Theme.steel; overflow: elide; }
+                                                }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    PillButton {
+                                                        label: root.core_updating ? Tr.upd-core-busy : Tr.btn-update-core;
+                                                        kind: !root.core_installed ? 1 : 0;
+                                                        enabled: !root.core_updating;
+                                                        px: 14px;
+                                                        min-h: 32px;
+                                                        font-sz: 12px;
+                                                        clicked => { root.install-core(); }
+                                                    }
+                                                }
                                             }
                                         }
                                     }

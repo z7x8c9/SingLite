@@ -137,15 +137,19 @@ pub fn is_elevated() -> bool {
     }
 }
 
-pub fn focus_ui_window() {
-    let title = to_wide("SingLite — VPN клиент");
-    unsafe {
-        let hwnd = FindWindowW(null(), title.as_ptr());
-        if !hwnd.is_null() {
-            ShowWindow(hwnd, SW_RESTORE);
-            SetForegroundWindow(hwnd);
+pub fn focus_ui_window() -> bool {
+    for title_str in ["SingLite — VPN клиент", "SingLite — Custom"] {
+        let title = to_wide(title_str);
+        unsafe {
+            let hwnd = FindWindowW(null(), title.as_ptr());
+            if !hwnd.is_null() {
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+                return true;
+            }
         }
     }
+    false
 }
 
 unsafe extern "system" fn enum_thread_wnd_cb(hwnd: HWND, lparam: LPARAM) -> i32 {
@@ -310,7 +314,7 @@ pub fn relaunch_as_admin() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("exe path error: {e}"))?;
     let verb = to_wide("runas");
     let file = to_wide(&exe.to_string_lossy());
-    let params = to_wide("--updated");
+    let params = to_wide("--updated --show-ui");
     let res = unsafe {
         ShellExecuteW(
             null_mut(),

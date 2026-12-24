@@ -56,9 +56,10 @@ fn main() {
 
     let payload_arg = find_arg_payload(&args);
     let updated_launch = args.iter().any(|a| a == "--updated");
+    let force_show_ui = args.iter().any(|a| a == "--show-ui");
     let mut guard = acquire_single_instance();
-    if guard.is_none() && updated_launch {
-        for _ in 0..30 {
+    if guard.is_none() && (updated_launch || force_show_ui) {
+        for _ in 0..50 {
             std::thread::sleep(std::time::Duration::from_millis(100));
             guard = acquire_single_instance();
             if guard.is_some() {
@@ -115,8 +116,8 @@ fn main() {
         });
     }
 
-    // Autostart with Windows always launches into the system tray without popping up the window.
-    if !start_minimized && !cfg_minimized && !(autostart && updated_launch) {
+    // Autostart with Windows always launches into the system tray unless explicitly relaunched to show UI (e.g. UAC elevation).
+    if force_show_ui || (!start_minimized && !cfg_minimized && !(autostart && updated_launch)) {
         daemon.spawn_ui();
     }
 

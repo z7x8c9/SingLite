@@ -80,6 +80,8 @@ pub(crate) struct UiShared {
     pub(crate) last_lock_variant: Mutex<Option<PadlockVariant>>,
     pub(crate) last_profiles_sig: Mutex<String>,
     pub(crate) last_subs_sig: Mutex<String>,
+    pub(crate) server_search: Mutex<String>,
+    pub(crate) visible_profiles_limit: Mutex<usize>,
 }
 
 impl UiShared {
@@ -599,6 +601,69 @@ pub(crate) fn apply_initial_window_chrome(shared: &Arc<UiShared>, title: &'stati
     timer
 }
 
+fn check_app_update_async(shared: &Arc<UiShared>, weak: slint::Weak<MainWindow>, notify_if_current: bool) {
+    if let Some(u) = weak.upgrade() {
+        let en = u.get_en_lang();
+        u.set_app_update_state(1);
+        u.set_app_update_label(if en { "Checking…" } else { "Проверка…" }.into());
+    }
+    let sh = Arc::clone(shared);
+    std::thread::spawn(move || {
+        let res = sh.api_post("/api/app/check-update", &json!({}));
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(u) = weak.upgrade() {
+                let en = u.get_en_lang();
+                match res {
+                    Ok(v) if v.get("update_available").and_then(|x| x.as_bool()).unwrap_or(false) => {
+                        let ver = v.get("latest").and_then(|x| x.as_str()).unwrap_or("");
+                        u.set_app_update_state(2);
+                        u.set_app_update_label(
+                            if en {
+                                format!("Update v{ver}")
+                            } else {
+                                format!("Доступно v{ver}")
+                            }
+                            .into(),
+                        );
+                    }
+                    Ok(v) => {
+                        let cur = v
+                            .get("current")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or(env!("CARGO_PKG_VERSION"));
+                        u.set_app_update_state(0);
+                        u.set_app_update_label(
+                            if en {
+                                format!("Up to date v{cur}")
+                            } else {
+                                format!("Актуально v{cur}")
+                            }
+                            .into(),
+                        );
+                        if notify_if_current {
+                            show_toast(
+                                &u,
+                                &if en {
+                                    format!("Already on latest version v{cur}")
+                                } else {
+                                    format!("Установлена последняя версия v{cur}")
+                                },
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        u.set_app_update_state(4);
+                        u.set_app_update_label(if en { "Check failed" } else { "Ошибка проверки" }.into());
+                        if notify_if_current {
+                            show_toast(&u, &e);
+                        }
+                    }
+                }
+            }
+        });
+    });
+}
+
 fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
     let weak = ui.as_weak();
     let conn_code = match st.status.as_str() {
@@ -757,7 +822,25 @@ fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
         }
     }
 
-    let mut profs = st.config.profiles.clone();
+    let query = shared.server_search.lock().unwrap().trim().to_lowercase();
+    let vis_limit = (*shared.visible_profiles_limit.lock().unwrap()).max(40);
+    let mut profs: Vec<Profile> = if query.is_empty() {
+        st.config.profiles.clone()
+    } else {
+        st.config
+            .profiles
+            .iter()
+            .filter(|p| {
+                p.name.to_lowercase().contains(&query)
+                    || extract_country_lang(&p.name, en).to_lowercase().contains(&query)
+                    || describe_profile_lang(p, en).to_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect()
+    };
+    let filtered_total = profs.len();
+    ui.set_profiles_total(filtered_total as i32);
+    ui.set_profiles_has_more(filtered_total > vis_limit);
     if sort_idx == 1 {
         profs.sort_by(|a, b| {
             let ca = extract_country(&a.name);
@@ -778,16 +861,21 @@ fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
         };
         profs.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.name.cmp(&b.name)));
     }
+    profs.truncate(vis_limit);
 
+    let emoji_flags_ready: HashSet<String> = {
+        let mem = shared.emoji_mem.lock().unwrap();
+        mem.iter()
+            .filter_map(|(k, v)| v.as_ref().map(|_| k.clone()))
+            .collect()
+    };
     let prof_sig: String = profs
         .iter()
         .map(|p| {
             let (hex_opt, _) = extract_first_emoji_hex(&p.name);
             let flag_ready = hex_opt
                 .as_deref()
-                .and_then(|h| shared.emoji_mem.lock().unwrap().get(h).cloned())
-                .flatten()
-                .is_some();
+                .is_some_and(|h| emoji_flags_ready.contains(h));
             let ping_s = match pings.get(&p.id) {
                 Some(Some(ms)) => ms.to_string(),
                 Some(None) => "x".to_string(),
@@ -795,7 +883,7 @@ fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
             };
             let exp = expanded_set.contains(&p.id);
             let sel_n = st.config.selected_nodes.get(&p.id).copied();
-            let np = if matches!(&p.kind, ProfileKind::Group(n) if n.len() > 1) {
+            let np = if exp && matches!(&p.kind, ProfileKind::Group(n) if n.len() > 1) {
                 format!("{:?}", node_pings.get(&p.id))
             } else {
                 String::new()
@@ -805,7 +893,7 @@ fn apply_status_to_ui(ui: &MainWindow, shared: &Arc<UiShared>, st: &ApiStatus) {
         .collect::<Vec<_>>()
         .join("|")
         + &format!(
-            "#act={:?}#sort={sort_idx}#en={en}#gs={:?}:{:?}",
+            "#act={:?}#sort={sort_idx}#en={en}#gs={:?}:{:?}#q={query}#lim={vis_limit}#tot={filtered_total}",
             st.config.active_profile_id, gs.selected, gs.active_index
         );
 
@@ -1174,6 +1262,8 @@ pub fn run_ui_window() -> Result<(), String> {
         last_lock_variant: Mutex::new(None),
         last_profiles_sig: Mutex::new(String::new()),
         last_subs_sig: Mutex::new(String::new()),
+        server_search: Mutex::new(String::new()),
+        visible_profiles_limit: Mutex::new(40),
     });
 
     let mut custom_fallback_err: Option<String> = None;
@@ -1241,6 +1331,9 @@ pub fn run_ui_window() -> Result<(), String> {
             if is_disc && let Some(u) = weak.upgrade() {
                 u.set_conn_status(1);
                 u.set_error_text("".into());
+                *sh.last_lock_variant.lock().unwrap() = Some(PadlockVariant::Connecting);
+                u.set_brand_icon(padlock_image(PadlockVariant::Connecting));
+                apply_padlock_window_icon_variant("SingLite — VPN клиент", PadlockVariant::Connecting);
             }
             let sh2 = Arc::clone(&sh);
             let w2 = weak.clone();
@@ -1876,8 +1969,36 @@ pub fn run_ui_window() -> Result<(), String> {
     {
         let sh = Arc::clone(&shared);
         let weak = ui.as_weak();
+        ui.on_search_changed(move |q| {
+            *sh.server_search.lock().unwrap() = q.to_string();
+            *sh.visible_profiles_limit.lock().unwrap() = 40;
+            if let (Some(u), Some(st)) = (weak.upgrade(), sh.last_status.lock().unwrap().clone()) {
+                apply_status_to_ui(&u, &sh, &st);
+            }
+        });
+    }
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
+        ui.on_load_more_profiles(move || {
+            {
+                let mut lim = sh.visible_profiles_limit.lock().unwrap();
+                *lim = (*lim).saturating_add(40);
+            }
+            if let (Some(u), Some(st)) = (weak.upgrade(), sh.last_status.lock().unwrap().clone()) {
+                apply_status_to_ui(&u, &sh, &st);
+            }
+        });
+    }
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
         ui.on_install_core(move || {
             if let Some(u) = weak.upgrade() {
+                if u.get_core_updating() {
+                    return;
+                }
+                u.set_core_updating(true);
                 show_toast(&u, "Загрузка sing-box с GitHub…");
             }
             let sh2 = Arc::clone(&sh);
@@ -1886,6 +2007,7 @@ pub fn run_ui_window() -> Result<(), String> {
                 let res = sh2.api_post("/api/core/install", &json!({}));
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(u) = w2.upgrade() {
+                        u.set_core_updating(false);
                         match res {
                             Ok(v) => {
                                 let ver = v.get("version").and_then(|x| x.as_str()).unwrap_or("ok");
@@ -1902,15 +2024,24 @@ pub fn run_ui_window() -> Result<(), String> {
     {
         let sh = Arc::clone(&shared);
         let weak = ui.as_weak();
+        ui.on_check_app_update(move || {
+            check_app_update_async(&sh, weak.clone(), true);
+        });
+    }
+    {
+        let sh = Arc::clone(&shared);
+        let weak = ui.as_weak();
         ui.on_update_app(move || {
             if let Some(u) = weak.upgrade() {
                 let en = u.get_en_lang();
+                u.set_app_update_state(3);
+                u.set_app_update_label(if en { "Updating…" } else { "Обновление…" }.into());
                 show_toast(
                     &u,
                     if en {
-                        "Checking SingLite updates…"
+                        "Checking and downloading SingLite update…"
                     } else {
-                        "Проверка обновлений SingLite…"
+                        "Проверка и загрузка обновления SingLite…"
                     },
                 );
             }
@@ -1924,6 +2055,7 @@ pub fn run_ui_window() -> Result<(), String> {
                         match res {
                             Ok(v) if v.get("updated").and_then(|x| x.as_bool()).unwrap_or(false) => {
                                 let ver = v.get("version").and_then(|x| x.as_str()).unwrap_or("");
+                                u.set_app_update_label(format!("v{ver}").into());
                                 show_toast(
                                     &u,
                                     &if en {
@@ -1939,6 +2071,15 @@ pub fn run_ui_window() -> Result<(), String> {
                             }
                             Ok(v) => {
                                 let cur = v.get("current").and_then(|x| x.as_str()).unwrap_or(env!("CARGO_PKG_VERSION"));
+                                u.set_app_update_state(0);
+                                u.set_app_update_label(
+                                    if en {
+                                        format!("Up to date v{cur}")
+                                    } else {
+                                        format!("Актуально v{cur}")
+                                    }
+                                    .into(),
+                                );
                                 show_toast(
                                     &u,
                                     &if en {
@@ -1948,7 +2089,11 @@ pub fn run_ui_window() -> Result<(), String> {
                                     },
                                 );
                             }
-                            Err(e) => show_toast(&u, &e),
+                            Err(e) => {
+                                u.set_app_update_state(4);
+                                u.set_app_update_label(if en { "Update error" } else { "Ошибка обновления" }.into());
+                                show_toast(&u, &e);
+                            }
                         }
                     }
                 });
@@ -2601,6 +2746,7 @@ pub fn run_ui_window() -> Result<(), String> {
     }
 
     refresh_async(&shared, ui.as_weak(), false);
+    check_app_update_async(&shared, ui.as_weak(), false);
     ui.show().map_err(|e| format!("Slint show error: {e}"))?;
     let _init_icon_timer = apply_initial_window_chrome(&shared, "SingLite — VPN клиент");
     slint::run_event_loop().map_err(|e| format!("Slint event loop error: {e}"))?;

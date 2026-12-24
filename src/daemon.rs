@@ -240,26 +240,50 @@ impl Daemon {
     }
 
     pub fn spawn_ui(&self) {
-        if let Ok(mut rt) = self.runtime.lock() {
-            if let Some(child) = rt.ui_child.as_mut()
-                && matches!(child.try_wait(), Ok(None))
-            {
-                focus_ui_window();
-                return;
+        let existing_alive = {
+            let mut rt = match self.runtime.lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+            if let Some(child) = rt.ui_child.as_mut() {
+                if matches!(child.try_wait(), Ok(None)) {
+                    true
+                } else {
+                    rt.ui_child = None;
+                    false
+                }
+            } else {
+                false
             }
-            if let Ok(exe) = std::env::current_exe() {
-                let mut cmd = Command::new(exe);
-                cmd.arg("--ui")
-                    .env("SINGLITE_PORT", self.api_port.to_string())
-                    .env("SINGLITE_TOKEN", &self.api_token);
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    cmd.creation_flags(0x0800_0000);
-                }
-                if let Ok(child) = cmd.spawn() {
-                    rt.ui_child = Some(child);
-                }
+        };
+
+        // Never hold runtime lock across cross-process Win32 ShowWindow/SetForegroundWindow.
+        if focus_ui_window() {
+            return;
+        }
+
+        if existing_alive {
+            let stale = self.runtime.lock().ok().and_then(|mut rt| rt.ui_child.take());
+            if let Some(mut child) = stale {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+
+        if let Ok(exe) = std::env::current_exe() {
+            let mut cmd = Command::new(exe);
+            cmd.arg("--ui")
+                .env("SINGLITE_PORT", self.api_port.to_string())
+                .env("SINGLITE_TOKEN", &self.api_token);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            if let Ok(child) = cmd.spawn()
+                && let Ok(mut rt) = self.runtime.lock()
+            {
+                rt.ui_child = Some(child);
             }
         }
     }
@@ -420,9 +444,10 @@ impl Daemon {
             rt.child_pid = Some(pid);
         }
 
-        // Wait until sing-box either binds local mixed listener or exits on config/port/TUN error
+        // Wait until sing-box either binds local mixed listener (+ WinTun settle in TUN mode) or exits on error
+        let is_tun = cfg_snapshot.settings.proxy_mode == ProxyMode::Tun;
         let proxy_addr = std::net::SocketAddr::from(([127, 0, 0, 1], cfg_snapshot.settings.mixed_port));
-        let deadline = std::time::Instant::now() + Duration::from_millis(2000);
+        let deadline = std::time::Instant::now() + Duration::from_millis(if is_tun { 6000 } else { 2000 });
         let mut crashed: Option<String> = None;
         loop {
             {
@@ -441,8 +466,8 @@ impl Daemon {
                 }
             }
             if TcpStream::connect_timeout(&proxy_addr, Duration::from_millis(60)).is_ok() {
-                // Brief settle so urltest/TUN interface finishes initialization before flipping proxy ON
-                std::thread::sleep(Duration::from_millis(250));
+                // Brief settle so urltest/TUN interface finishes initialization before flipping state to Connected
+                std::thread::sleep(Duration::from_millis(if is_tun { 700 } else { 250 }));
                 let mut rt = self.runtime.lock().unwrap();
                 if let Some(ch) = rt.child.as_mut()
                     && let Ok(Some(status)) = ch.try_wait()
@@ -557,6 +582,8 @@ impl Daemon {
         if let Some(mut ch) = child_to_kill {
             let _ = ch.kill();
             let _ = ch.wait();
+            // Let Windows release WinTun adapter and local listener cleanly before a rapid reconnect.
+            std::thread::sleep(Duration::from_millis(250));
             self.push_log("[SingLite] Подключение остановлено".to_string());
         }
         disable_system_proxy();
@@ -1727,6 +1754,7 @@ pub fn cleanup_stale_update_files() {
         let _ = fs::remove_file(dir.join("singlite.exe.old"));
         let _ = fs::remove_file(dir.join("singlite.exe.new"));
     }
+    let _ = fs::remove_file(data_dir().join("bin").join("sing-box.exe.tmp"));
 }
 
 fn check_app_update() -> Result<Value, String> {
